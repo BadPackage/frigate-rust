@@ -21,6 +21,75 @@ async function playerScript(source: string) {
   return bundle.outputFiles[0].text;
 }
 
+test("WebRTC retries a cold camera and bounds retries after idle @mobile", async ({
+  page,
+}) => {
+  await page.addScriptTag({
+    content: await playerScript(`
+    import { createRoot } from "react-dom/client";
+    import WebRTCPlayer from "./src/components/player/WebRTCPlayer";
+    window.WebSocket = class extends EventTarget {
+      constructor() { super(); window.socket = this; }
+      close() { this.dispatchEvent(new Event("close")); }
+    };
+    let count = 0;
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(config) {
+        super(config);
+        this.id = ++count;
+        document.body.dataset.peers = count;
+      }
+      async getStats() {
+        return this.id === 2 ? [{ type: "inbound-rtp", kind: "video", framesDecoded: Date.now() }] : [];
+      }
+    };
+    const root = createRoot(document.body);
+    window.play = (enabled) => root.render(<WebRTCPlayer camera="test"
+      playbackEnabled={enabled} onError={(error) => document.body.dataset.error = error} />);
+    window.play(true);
+  `),
+  });
+  const body = page.locator("body");
+  await expect(body).toHaveAttribute("data-peers", "1");
+  await page.clock.runFor(6000);
+  await expect(body).toHaveAttribute("data-peers", "2");
+  await page.clock.runFor(6000);
+  await expect(body).not.toHaveAttribute("data-error");
+  await expect(body).toHaveAttribute("data-peers", "2");
+
+  const playback = (enabled: boolean) =>
+    page.evaluate(
+      (on) => (window as Window & { play: (on: boolean) => void }).play(on),
+      enabled,
+    );
+  await playback(false);
+  await page.clock.runFor(10000);
+  await playback(true);
+  await expect(body).toHaveAttribute("data-peers", "3");
+  for (const peer of ["4", "5"]) {
+    await page.clock.runFor(6000);
+    await expect(body).toHaveAttribute("data-peers", peer);
+  }
+  await page.clock.runFor(6000);
+  await expect(body).toHaveAttribute("data-error", "stalled");
+  await expect(body).toHaveAttribute("data-peers", "5");
+
+  // A rejected offer cannot recover by waiting for a frame.
+  await playback(false);
+  await page.clock.runFor(1000);
+  await playback(true);
+  await expect(body).toHaveAttribute("data-peers", "6");
+  await page.evaluate(() => {
+    const { socket } = window as Window & { socket: WebSocket };
+    socket.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({ type: "error", value: "codecs not matched" }),
+      }),
+    );
+  });
+  await expect(body).toHaveAttribute("data-error", "startup");
+});
+
 test("WebRTC retries after a disconnected peer and a first-frame timeout @mobile", async ({
   page,
 }) => {

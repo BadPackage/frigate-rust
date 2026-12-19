@@ -175,39 +175,58 @@ export default function WebRtcPlayer({
   }
 
   // Offer/answer/ICE exchange over the WebSocket; shared by both connections.
-  const startSignaling = useCallback((pc: RTCPeerConnection, ws: WebSocket) => {
-    ws.addEventListener("open", () => {
-      pc.addEventListener("icecandidate", (ev) => {
-        if (!ev.candidate) return;
-        ws.send(
-          JSON.stringify({
-            type: "webrtc/candidate",
-            value: ev.candidate.candidate,
-          }),
-        );
+  const startSignaling = useCallback(
+    (pc: RTCPeerConnection, ws: WebSocket, onFailure?: () => void) => {
+      // Signaling may end once the answer arrives. Before that, a closed
+      // socket cannot deliver a usable connection.
+      let answered = false;
+      ws.addEventListener("close", () => {
+        if (!answered) onFailure?.();
       });
-
-      pc.createOffer()
-        .then((offer) => pc.setLocalDescription(offer))
-        .then(() => {
+      ws.addEventListener("open", () => {
+        pc.addEventListener("icecandidate", (ev) => {
+          if (!ev.candidate || ws.readyState !== WebSocket.OPEN) return;
           ws.send(
             JSON.stringify({
-              type: "webrtc/offer",
-              value: pc.localDescription?.sdp,
+              type: "webrtc/candidate",
+              value: ev.candidate.candidate,
             }),
           );
         });
-    });
 
-    ws.addEventListener("message", (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.type === "webrtc/candidate") {
-        pc.addIceCandidate({ candidate: msg.value, sdpMid: "0" });
-      } else if (msg.type === "webrtc/answer") {
-        pc.setRemoteDescription({ type: "answer", sdp: msg.value });
-      }
-    });
-  }, []);
+        pc.createOffer()
+          .then((offer) => pc.setLocalDescription(offer))
+          .then(() => {
+            ws.send(
+              JSON.stringify({
+                type: "webrtc/offer",
+                value: pc.localDescription?.sdp,
+              }),
+            );
+          })
+          .catch(() => onFailure?.());
+      });
+
+      ws.addEventListener("message", (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "webrtc/candidate") {
+          pc.addIceCandidate({ candidate: msg.value, sdpMid: "0" });
+        } else if (msg.type === "webrtc/answer") {
+          answered = true;
+          pc.setRemoteDescription({ type: "answer", sdp: msg.value }).catch(
+            () => onFailure?.(),
+          );
+        } else if (msg.type === "error") {
+          onFailure?.();
+        }
+      });
+    },
+    [],
+  );
+
+  const signalingFailed = useEffectEvent(() =>
+    handleError("startup", "WebRTC signaling failed."),
+  );
 
   useEffect(() => {
     if (!videoRef.current) {
@@ -234,7 +253,14 @@ export default function WebRtcPlayer({
       }
 
       ws = new WebSocket(wsURL);
-      startSignaling(pc, ws);
+      startSignaling(pc, ws, () => {
+        if (cancelled) return;
+        cancelled = true;
+        ws?.close();
+        pc?.close();
+        setPeer(undefined);
+        signalingFailed();
+      });
       setPeer(pc);
     });
 
@@ -255,13 +281,8 @@ export default function WebRtcPlayer({
   ]);
 
   const onStalled = useEffectEvent((firstFrame = false) => {
-    // A replacement peer can time out while the network is still down.
-    // Only a cold start should skip the remaining reconnect attempts.
-    if (firstFrame && reconnectsRef.current.length === 0) {
-      handleError("stalled", "WebRTC connection timed out.");
-      return;
-    }
-
+    // A cold camera may still be starting. Retrying while the source
+    // lingers reuses its connection and the latest key frame.
     const now = Date.now();
     reconnectsRef.current = reconnectsRef.current.filter(
       (at) => now - at < STALL_RECONNECT_WINDOW_MS,
@@ -275,7 +296,9 @@ export default function WebRtcPlayer({
 
     handleError(
       "stalled",
-      "Media playback has stalled after 3 seconds due to insufficient buffering or a network interruption.",
+      firstFrame
+        ? "WebRTC connection timed out waiting for video."
+        : "Media playback has stalled after 3 seconds due to insufficient buffering or a network interruption.",
     );
   });
 
@@ -342,9 +365,10 @@ export default function WebRtcPlayer({
         }
       });
 
-      // Missing RTP counters are not evidence that a frame arrived.
+      // An audio track can advance currentTime before video arrives.
       decoded ??=
-        video.getVideoPlaybackQuality?.().totalVideoFrames ?? video.currentTime;
+        video.getVideoPlaybackQuality?.().totalVideoFrames ??
+        (video.videoWidth > 0 ? video.currentTime : 0);
       if (decoded !== lastDecoded) {
         lastDecoded = decoded;
         lastChange = Date.now();
