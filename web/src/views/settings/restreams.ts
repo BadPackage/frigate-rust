@@ -29,7 +29,6 @@ export function previewStreams(liveStreams: Streams, serverStreams: Streams) {
     });
   }
 
-  // Deleted streams (present in saved config, absent from pending)
   for (const name of Object.keys(serverStreams)) {
     if (name in liveStreams) continue;
     items.push({

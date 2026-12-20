@@ -631,7 +631,6 @@ export default function LiveCameraView({
           return;
         }
 
-        // WebRTC and MSE stand in for each other once each, then jsmpeg
         const mseSupported =
           "MediaSource" in window || "ManagedMediaSource" in window;
         if (

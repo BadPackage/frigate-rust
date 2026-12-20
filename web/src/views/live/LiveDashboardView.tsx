@@ -287,8 +287,7 @@ export default function LiveDashboardView({
 
   const birdseyeConfig = useMemo(() => config?.birdseye, [config]);
 
-  // WebRTC and MSE stand in for each other once each, then jsmpeg, until the
-  // camera's mode is reset or its stream changes
+  // Remember failed modes per stream to prevent loops between WebRTC and MSE.
   const failedModes = useRef(
     new Map<string, { stream: string; modes: Set<LivePlayerMode> }>(),
   );

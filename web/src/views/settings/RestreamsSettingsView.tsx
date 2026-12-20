@@ -132,8 +132,7 @@ export default function RestreamsSettingsView({
     [childPending, serverStreams],
   );
 
-  // Persist edits to the parent store, clearing the entry when an edit returns
-  // the section to its saved state so Save All and the change indicator reset cleanly.
+  // Reverting the last edit must also clear the pending Save All entry.
   const commitStreams = useCallback(
     (next: Record<string, string[]>) => {
       if (isEqual(next, serverStreams)) {

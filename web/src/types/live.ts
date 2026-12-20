@@ -12,8 +12,7 @@ export type LiveStreamMetadata = {
   producers: LiveProducerMetadata[];
 };
 
-// mse-codec and webrtc-codec are the stream server's proof that it has no codec
-// this browser plays; mse-decode also covers transient Safari failures
+// Codec mismatches persist across retries. Safari decode errors can be transient.
 export type LivePlayerError =
   "stalled" | "startup" | "mse-decode" | "mse-codec" | "webrtc-codec";
 

@@ -127,16 +127,6 @@ impl EnrichmentProvider {
 
 /// What to try for a detection device, best first. Every device ends with the
 /// CPU, so a GPU that fails to load the model doesn't stop detection.
-///
-/// - `""`, `"AUTO"`, and `"GPU"` prioritize GPU 0 (MIGraphX if allowed, then
-///   CUDA 0) and fall back to OpenVINO CPU and CPU.
-/// - `"CUDA"` and `"CUDA:<index>"` target CUDA directly and fall back to
-///   OpenVINO CPU and CPU without invoking MIGraphX.
-/// - `"MIGRAPHX"` and `"ROCM"` (optionally `:0`) target MIGraphX directly and
-///   fall back to OpenVINO CPU and CPU without invoking CUDA.
-/// - `"CPU"` and `"OPENVINO"` stay on the CPU (OpenVINO CPU, then CPU) without
-///   allocating GPU memory.
-/// - `"TENSORRT"` tries TensorRT, then CUDA 0, then CPU fallbacks.
 fn plan(device: &str, model_type: ModelType) -> Result<Vec<Provider>, String> {
     // MIGraphX compiles these slowly or not at all
     let migraphx = !matches!(model_type, ModelType::Rfdetr | ModelType::Dfine);
@@ -223,9 +213,6 @@ fn plan(device: &str, model_type: ModelType) -> Result<Vec<Provider>, String> {
 /// - `"CPU"` binds `CPUExecutionProvider` directly (not OpenVINO).
 /// - `""`, `"AUTO"`, and `"GPU"` try GPU 0 (MIGraphX if allowed, then CUDA 0)
 ///   and fall back to CPU.
-/// - `"CUDA"` and `"CUDA:<index>"` try CUDA directly and fall back to CPU.
-/// - `"MIGRAPHX"` and `"ROCM"` (optionally `:0`) try MIGraphX directly and
-///   fall back to CPU.
 /// - `"paddleocr"` and `"jina_v2"` are excluded from MIGraphX.
 pub fn enrichment_plan(device: &str, model_type: &str) -> Result<Vec<EnrichmentProvider>, String> {
     let migraphx_allowed = !matches!(model_type, "paddleocr" | "jina_v2");

@@ -44,9 +44,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const HOST_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A viewer's signaling socket carries nothing once ICE is up, and proxies
-/// close idle sockets (nginx after 60 s). Pings keep it open, so its close
-/// means the viewer is gone.
+/// Keep proxies from closing the idle signaling socket after ICE connects.
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 
 /// Video frames that waited longer than this, in seconds, since they arrived
@@ -61,11 +59,7 @@ const STALE_AUDIO: f64 = 0.25;
 /// Video frames behind live go out this far apart, in 90 kHz ticks (1 ms).
 const CATCH_UP_STEP: i64 = 90;
 
-/// Least time between two replays from the latest key frame. Browsers repeat
-/// a key frame request until one arrives, and on a link too slow for the
-/// stream every replay lags again, so the wait doubles while replays keep
-/// coming and starts over after a quiet spell. In between a viewer waits for
-/// the camera's next key frame.
+/// Back off repeated key frame requests so replays do not overload a slow link.
 const REPLAY_INTERVAL: Duration = Duration::from_secs(1);
 const REPLAY_INTERVAL_MAX: Duration = Duration::from_secs(8);
 
@@ -240,9 +234,8 @@ impl WebRtc {
         let mids = offer_mids(offer);
         let offer = SdpOffer::from_sdp_string(offer).map_err(|e| format!("invalid offer: {e}"))?;
 
-        // A WebSocket viewer can run ICE and DTLS while an idle camera
-        // starts. The answer advertises our codecs independently of the
-        // source. WHEP still reports offline sources in the HTTP response.
+        // WebSocket clients can negotiate while the camera starts.
+        // WHEP needs to report offline cameras in the HTTP response.
         let mut sub = (signaling != Signaling::Probe)
             .then(|| stream.subscribe("webrtc").live(VIEWER_MAX_DELAY));
         let tracks = match (&mut sub, signaling) {
@@ -461,8 +454,7 @@ struct Peer {
     audio: Option<(Mid, Pt, RtcCodec)>,
     /// Source codecs the answer was made for: [video, audio]
     negotiated: [Option<Codec>; 2],
-    /// A WebSocket viewer is gone when its socket closes; a WHEP viewer's
-    /// signaling ends with the answer.
+    /// WebSocket signaling lasts for the session. WHEP signaling ends at the answer.
     ends_with_signaling: bool,
     stream: Arc<Stream>,
     sub: Option<Subscription>,
@@ -558,8 +550,7 @@ impl Peer {
     ) -> Result<(), String> {
         let started = Instant::now();
         let mut connected = false;
-        // a closed channel is ready at once, every time: without this a
-        // WHEP peer, whose signaling ends with the answer, would spin
+        // A closed WHEP signaling channel stays ready and would cause a busy loop.
         let mut signaling = true;
 
         loop {

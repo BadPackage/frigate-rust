@@ -185,8 +185,7 @@ export function useWebRTCGloballyAvailable(
       }
     };
 
-    // a kiosk never changes visibility, so a failed probe also retries on a
-    // timer once the cached failure has expired
+    // Kiosks may never fire a visibility change to trigger a new probe.
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
         setRetryToken((token) => token + 1);

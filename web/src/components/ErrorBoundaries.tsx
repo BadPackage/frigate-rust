@@ -84,8 +84,7 @@ function reloadPage() {
   window.location.reload();
 }
 
-// A reload gets a fresh entry point and clears the browser's failed imports.
-// Keep the guard across reloads, even if a different chunk fails next.
+// Share the reload guard across chunks to prevent a loop if several fail.
 function retryStalePage() {
   if (!navigator.onLine) {
     return;

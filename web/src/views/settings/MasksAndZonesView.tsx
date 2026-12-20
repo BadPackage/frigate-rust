@@ -667,14 +667,12 @@ export default function MasksAndZonesView({
 
       const [x1, y1, w, h] = points;
 
-      // bottom center
       const centerX = x1 + w / 2;
       const bottomY = y1 + h;
 
       const centerXAbs = centerX * scaledWidth;
       const bottomYAbs = bottomY * scaledHeight;
 
-      // padding and clamp
       const minPadding = 0.1 * w * scaledWidth;
       const maxPadding = 0.3 * w * scaledWidth;
       const padding = Math.min(

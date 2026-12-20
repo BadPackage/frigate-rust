@@ -344,14 +344,12 @@ const NATIVE_SHORT_FAILURES: u32 = 3;
 /// camera whose reports drift on their own can't keep interrupting it.
 const BEHIND_COOLDOWN: Duration = Duration::from_secs(60);
 
-/// Nor is it replaced while the camera sees motion, unless the delay is already
-/// severe enough that waiting for quiet would leave live view and detection stale.
+/// Avoid interrupting motion events unless the feed is severely delayed.
 const BEHIND_MOTION_HOLD: Duration = Duration::from_secs(10);
 const SEVERE_BEHIND_SECS: f64 = 1.5;
 
-/// If an unspecified-transport RTSP source repeatedly queues video over TCP
-/// within this window, try UDP so the camera's TCP send queue cannot hold old
-/// frames behind live. Falls back to TCP immediately if UDP does not deliver.
+/// Repeated lag can indicate a TCP send backlog. Try UDP only when the
+/// camera has no explicit transport setting.
 const TCP_BEHIND_UDP_WINDOW: Duration = Duration::from_secs(1800);
 const TCP_BEHIND_UDP_COUNT: usize = 2;
 
@@ -364,7 +362,7 @@ enum SourceEnd {
     /// connection immediately without waiting `retry_interval` or failing over
     /// to another source.
     Behind(f64),
-    /// An automatically promoted UDP attempt did not work; retry on TCP at once.
+    /// Retry immediately over TCP.
     UdpFallback(String),
 }
 
@@ -1316,7 +1314,6 @@ mod tests {
         let t0 = Instant::now();
         let mut watch = MediaWatch::new(true, Duration::from_secs(5), Duration::from_secs(10), t0);
 
-        // Simulated RTCP traffic never resets the startup deadline.
         assert_eq!(
             watch.next_wait(t0 + Duration::from_secs(2)).unwrap(),
             Duration::from_secs(3)
@@ -1325,8 +1322,6 @@ mod tests {
             watch.next_wait(t0 + Duration::from_secs(4)).unwrap(),
             Duration::from_secs(1)
         );
-        // Even audio arriving before video parameters establish tracks does not
-        // extend the startup deadline.
         assert!(
             watch
                 .saw_media(Kind::Audio, t0 + Duration::from_secs(4))
@@ -1349,7 +1344,6 @@ mod tests {
         let t_conn = t0 + Duration::from_secs(1);
         watch.mark_connected(t_conn);
 
-        // RTCP packets do not advance last_video, so remaining wait shrinks.
         assert_eq!(
             watch.next_wait(t_conn + Duration::from_secs(6)).unwrap(),
             Duration::from_secs(4)
@@ -1361,7 +1355,6 @@ mod tests {
             "no data in 10 seconds"
         );
 
-        // Audio without video reports a video stall.
         let t_video = t_conn + Duration::from_secs(12);
         watch.saw_media(Kind::Video, t_video).unwrap();
         watch
@@ -1435,7 +1428,6 @@ mod tests {
         let mut udp_failed = std::collections::HashSet::new();
         let src = "ffmpeg:rtsp://cam/main#video=copy#audio=aac";
 
-        // Explicit TCP never promotes.
         assert!(!record_tcp_behind(
             src,
             Some(RtspTransport::Tcp),
@@ -1449,7 +1441,6 @@ mod tests {
             (RtspTransport::Tcp, false)
         );
 
-        // First behind keeps TCP; second promotes to auto-UDP.
         assert!(!record_tcp_behind(
             src,
             None,
@@ -1475,7 +1466,6 @@ mod tests {
             (RtspTransport::Udp, true)
         );
 
-        // Once UDP fails, stays on TCP.
         udp_failed.insert(src.to_string());
         assert_eq!(
             choose_transport(None, src, &prefer_udp, &udp_failed),
@@ -1487,7 +1477,6 @@ mod tests {
     fn premature_clean_udp_disconnect_falls_back_to_tcp() {
         let src = "rtsp://cam/main";
 
-        // Clean disconnect before usable media arrives falls back to TCP.
         let mut prefer_udp = std::collections::HashSet::from([src.to_string()]);
         let mut udp_failed = std::collections::HashSet::new();
         let mut result = Ok(SourceEnd::Ended);
@@ -1508,7 +1497,6 @@ mod tests {
             (RtspTransport::Tcp, false)
         );
 
-        // Clean disconnect shortly after connecting also falls back to TCP.
         let mut prefer_udp = std::collections::HashSet::from([src.to_string()]);
         let mut udp_failed = std::collections::HashSet::new();
         let mut result = Ok(SourceEnd::Ended);
@@ -1524,7 +1512,6 @@ mod tests {
         assert!(matches!(result, Ok(SourceEnd::UdpFallback(_))));
         assert!(udp_failed.contains(src));
 
-        // Clean disconnect after a long, stable UDP session keeps UDP.
         let mut prefer_udp = std::collections::HashSet::from([src.to_string()]);
         let mut udp_failed = std::collections::HashSet::new();
         let mut result = Ok(SourceEnd::Ended);

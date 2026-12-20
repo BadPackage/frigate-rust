@@ -548,10 +548,8 @@ fn migrate_models(root: &mut Map<String, Value>) -> bool {
         }
     }
     if devices.is_empty() {
-        // Distinguish an implicit legacy CPU default from an explicit
-        // `type: cpu` detector so `migrate_onnx_detectors` still strips
-        // incompatible legacy default model fields while rewriting implicit
-        // defaults to `onnx` (AUTO) and explicit CPU selections to `onnx:CPU`.
+        // The implicit CPU default needs legacy model cleanup without pinning
+        // the migrated detector to CPU.
         devices.push(IMPLICIT_LEGACY_CPU.to_string());
     }
 

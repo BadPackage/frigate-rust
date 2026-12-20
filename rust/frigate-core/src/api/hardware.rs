@@ -103,8 +103,7 @@ fn build_hardware_list(nv: &[(String, String)], drm: &[(String, String, String)]
         }));
     }
 
-    // MIGraphX only binds the first AMD GPU; advertise a provider-specific
-    // identifier so AMD and NVIDIA selections stay distinct on mixed systems.
+    // MIGraphX can only use the first AMD GPU.
     if let Some((_, _, label)) = drm.iter().find(|(_, v, _)| v == "0x1002") {
         let units = vec![json!({ "device": "onnx:MIGraphX", "label": label })];
         list.push(json!({

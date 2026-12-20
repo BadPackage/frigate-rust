@@ -195,7 +195,7 @@ impl RunnerMetrics {
     }
 }
 
-/// Write one atomic snapshot with the detector PID, camera and runner stats.
+/// Writes the detector stats atomically.
 pub fn write_stats(
     path: &Path,
     stats: &HashMap<String, CameraStats>,

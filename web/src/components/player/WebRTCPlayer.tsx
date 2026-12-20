@@ -29,12 +29,8 @@ const STALL_RECONNECT_WINDOW_MS = 60000;
 // browsers fire a single one just after playback starts.
 const STALL_MS = 3000;
 const FIRST_FRAME_MS = 5000;
-// the stream server may be restarting when signaling fails or it ends a peer
 const SIGNALING_RETRY_MS = 1000;
-// a hidden page lets go of the stream unless it plays in the background,
-// after a grace period so a quick tab switch keeps the connection
 const HIDDEN_GRACE_MS = 5000;
-// the stream server's reply when it has no codec this browser plays
 const CODEC_MISMATCH = "codecs not matched";
 
 type SignalingHandlers = {
@@ -239,7 +235,7 @@ export default function WebRtcPlayer({
       ws: WebSocket,
       { onFailure }: SignalingHandlers = {},
     ) => {
-      // The stream server pings the socket and ends the peer when it closes.
+      // Closing the signaling socket also ends the peer on the server.
       ws.addEventListener("close", () => onFailure?.(false));
       ws.addEventListener("open", () => {
         pc.addEventListener("icecandidate", (ev) => {
@@ -286,8 +282,7 @@ export default function WebRtcPlayer({
   );
 
   const retry = useEffectEvent((cause: Retry) => {
-    // A cold camera may still be starting. Retrying while the source
-    // lingers reuses its connection and the latest key frame.
+    // Retry while the server still holds the camera connection and latest key frame.
     const now = Date.now();
     reconnectsRef.current = reconnectsRef.current.filter(
       (at) => now - at < STALL_RECONNECT_WINDOW_MS,
@@ -385,9 +380,7 @@ export default function WebRtcPlayer({
   }, [onHealthSample]);
   const sampleHealth = onHealthSample !== undefined;
 
-  // One stats poll per second feeds the stall watchdog, the stats overlay,
-  // and health samples. The watchdog is scoped to its peer: a late stats
-  // response must not spend another retry after a connection state change.
+  // Ignore late stats from a previous peer so they cannot trigger another retry.
   useEffect(() => {
     if (!streaming) {
       reconnectsRef.current = [];
@@ -464,10 +457,7 @@ export default function WebRtcPlayer({
         timeDiff > 0 &&
         document.visibilityState === "visible"
       ) {
-        // freeze time does not depend on the camera's frame rate. A
-        // freeze is credited only when it ends, so media goes negative
-        // to carry its full length. Browsers without the field report
-        // full delivery and rely on the stall watchdog
+        // Browsers count a freeze when it ends, so it can exceed the sample interval.
         const frozen =
           freezeSeconds !== undefined && lastFreezeSeconds !== undefined
             ? Math.max(0, freezeSeconds - lastFreezeSeconds)
@@ -614,8 +604,6 @@ export default function WebRtcPlayer({
       micPcRef.current = pc;
       const ws = new WebSocket(wsURL);
       micWsRef.current = ws;
-      // an error instead of an answer means the stream server can't attach the
-      // microphone to the camera's backchannel
       startSignaling(pc, ws, {
         onFailure: (fatal, reason) => {
           if (cancelled) return;

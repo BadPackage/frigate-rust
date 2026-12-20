@@ -38,8 +38,6 @@ import { ImageShadowOverlay } from "../overlay/ImageShadowOverlay";
 import { getTranslatedLabel } from "@/utils/i18n";
 import { formatList } from "@/utils/stringUtil";
 
-// After a player error falls back to another mode, the mode that failed is
-// tried again on a growing delay, which starts over once it plays a while.
 const RETRY_BASE_MS = 15000;
 const RETRY_MAX_MS = 300000;
 const RETRY_RESET_MS = 30000;
@@ -293,7 +291,7 @@ export default function LivePlayer({
     { stream: string; from: LivePlayerMode; attempts: number } | undefined
   >(undefined);
   const handlePlayerError = (error: LivePlayerError) => {
-    // a fallback that fails too keeps retrying the mode that failed first
+    // Keep retrying the original mode even if the fallback also fails.
     if (retry.current?.stream !== streamName) {
       retry.current =
         error === "mse-codec" || error === "webrtc-codec"

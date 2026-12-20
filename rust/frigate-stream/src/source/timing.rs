@@ -5,10 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::stats::IngestSnapshot;
 
-/// How much later than at the start of the session the camera may send its
-/// pictures, by its own sender reports, before the session is replaced. The
-/// start is the median of the first steady reports, and ratchets down if a
-/// cached startup GOP drains after the baseline was set.
+/// Maximum increase in video delay relative to RTCP sender reports.
+/// The baseline can drop as a cached startup GOP drains.
 const MAX_LEAD_GROWTH: f64 = 0.8;
 const BASELINE_SETTLE_MS: u64 = 2_000;
 const BASELINE_REPORTS: usize = 3;
@@ -181,9 +179,7 @@ mod tests {
 
     #[test]
     fn a_camera_queueing_pictures_is_behind() {
-        // Report 0 is at t=0s (skipped by settle window). Reports 1..=3 establish
-        // baseline 0.2s. Report 4 has growth 1.0s (1st lagging), report 5 has
-        // growth 2.0s (2nd lagging) at t=50s >= MIN_SESSION_MS.
+        // The settling window skips report 0, so reports 1 through 3 set the baseline.
         let late = |i: u32| if i < 4 { 0.2 } else { 0.2 + f64::from(i - 3) };
         assert_eq!(session(late, 5).behind(), None);
         let behind = session(late, 6).behind().unwrap();
@@ -192,10 +188,7 @@ mod tests {
 
     #[test]
     fn startup_gop_burst_does_not_mask_later_delay() {
-        // Reports 1..=3 see a 2.0 s startup burst, then reports 4..=6 settle to
-        // 0.1 s (ratcheting baseline down to 0.1 s). Reports 7..=8 lag at 1.2 s
-        // (+1.1 s over settled baseline), which must trigger even though 1.2 s
-        // is below the initial 2.0 s burst.
+        // Measure lag against the settled delay even when it stays below the startup peak.
         let burst_then_lag = |i: u32| match i {
             0..=3 => 2.0,
             4..=6 => 0.1,
@@ -211,10 +204,8 @@ mod tests {
         // An odd first report, then steady video 3 s behind the reports.
         let odd_first = |i: u32| if i == 0 { -5.0 } else { 3.0 };
         assert_eq!(session(odd_first, 100).behind(), None);
-        // One odd report later on.
         let odd_later = |i: u32| if i == 20 { 9.0 } else { 0.1 };
         assert_eq!(session(odd_later, 100).behind(), None);
-        // One odd low report does not pull the baseline down.
         let odd_low = |i: u32| if i == 20 { -5.0 } else { 0.1 };
         assert_eq!(session(odd_low, 100).behind(), None);
     }

@@ -1,5 +1,4 @@
-// Each row pairs the default and camera editors for one task. Custom editors
-// have no schema section. Keep this data independent of the React views.
+// Custom editors have no schema section.
 function setting<G extends string | null, C extends string | null>(
   global: G,
   camera: C,

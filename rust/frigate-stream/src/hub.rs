@@ -439,10 +439,8 @@ impl Stream {
         self.publish_locked(&mut state, frame);
     }
 
-    /// Publishes `frame` only if its session is still the stream's active
-    /// session. Detached workers (such as audio conversion) use this so frames
-    /// queued before a disconnect or reconnect cannot restore stale tracks or
-    /// contaminate the new GOP.
+    /// Reject late frames from detached workers so they cannot restore stale
+    /// tracks or enter the next session's GOP.
     pub fn publish_session(&self, mut frame: Frame) -> bool {
         let mut state = lock(&self.state);
         let Some(active) = state.tracks.as_ref() else {
@@ -689,14 +687,11 @@ mod tests {
         stream.connected("rtsp://cam/1", tracks_s1.clone());
         assert!(stream.publish_session(make_frame(&tracks_s1, Kind::Audio, true, 100)));
 
-        // Disconnecting clears active tracks and rejects late frames.
         stream.disconnected("rtsp://cam/1", Some("eof".into()));
         assert!(stream.tracks().is_none());
         assert!(!stream.publish_session(make_frame(&tracks_s1, Kind::Audio, true, 200)));
         assert!(stream.tracks().is_none());
 
-        // Reconnecting starts session 2; session 1 frames must not overwrite
-        // active tracks or contaminate the new GOP.
         stream.connected("rtsp://cam/1", tracks_s2.clone());
         stream.publish(make_frame(&tracks_s2, Kind::Video, true, 10));
         assert!(!stream.publish_session(make_frame(&tracks_s1, Kind::Audio, true, 300)));

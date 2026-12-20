@@ -309,7 +309,6 @@ fn hwaccel_for_with(v: Option<&Value>, auto_detect: impl FnOnce() -> &'static st
             "preset-vaapi" => "vaapi",
             _ => hwaccel_from_parts(&arg_list(v)),
         },
-        // Explicit empty array (`hwaccel_args: []`) disables hwaccel.
         Some(Value::Array(arr)) if arr.is_empty() => "none",
         Some(_) => hwaccel_from_parts(&arg_list(v)),
     }
