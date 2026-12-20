@@ -10,7 +10,8 @@
     "requiresWebRTC": "Two-way talk requires WebRTC, which is unavailable",
     "error": {
       "microphone": "Two-way talk could not access your microphone",
-      "refused": "Two-way talk failed to start. See the browser console for details."
+      "refused": "Two-way talk failed to start. See the browser console for details.",
+      "disconnected": "Two-way talk disconnected"
     }
   },
   "cameraAudio": {

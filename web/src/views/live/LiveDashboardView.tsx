@@ -278,7 +278,7 @@ export default function LiveDashboardView({
   const {
     preferredLiveModes,
     setPreferredLiveModes,
-    resetPreferredLiveMode,
+    resetPreferredLiveMode: resolvePreferredLiveMode,
     isRestreamedStates,
     supportsAudioOutputStates,
     streamMetadata,
@@ -287,22 +287,60 @@ export default function LiveDashboardView({
 
   const birdseyeConfig = useMemo(() => config?.birdseye, [config]);
 
+  // WebRTC and MSE stand in for each other once each, then jsmpeg, until the
+  // camera's mode is reset or its stream changes
+  const failedModes = useRef(
+    new Map<string, { stream: string; modes: Set<LivePlayerMode> }>(),
+  );
+
+  const resetPreferredLiveMode = useCallback(
+    (cameraName: string) => {
+      failedModes.current.delete(cameraName);
+      resolvePreferredLiveMode(cameraName);
+    },
+    [resolvePreferredLiveMode],
+  );
+
   const handleError = useCallback(
     (cameraName: string, error: LivePlayerError) => {
-      setPreferredLiveModes((prevModes) => {
-        const newModes = { ...prevModes };
-        if (
-          (error === "mse-decode" || error === "mse-codec") &&
-          webRTCUsableStates[cameraName]
-        ) {
-          newModes[cameraName] = "webrtc";
-        } else {
-          newModes[cameraName] = "jsmpeg";
-        }
-        return newModes;
-      });
+      const current = preferredLiveModes[cameraName] ?? "mse";
+      const stream = activeStreams[cameraName] ?? "";
+      const entry = failedModes.current.get(cameraName);
+      const failed =
+        entry?.stream === stream ? entry.modes : new Set<LivePlayerMode>();
+      failed.add(current);
+      failedModes.current.set(cameraName, { stream, modes: failed });
+
+      const mseSupported =
+        "MediaSource" in window || "ManagedMediaSource" in window;
+      let next: LivePlayerMode = "jsmpeg";
+      if (
+        (error === "mse-decode" || error === "mse-codec") &&
+        webRTCUsableStates[cameraName] &&
+        !failed.has("webrtc")
+      ) {
+        next = "webrtc";
+      } else if (
+        current === "webrtc" &&
+        isRestreamedStates[cameraName] &&
+        mseSupported &&
+        !failed.has("mse")
+      ) {
+        next = "mse";
+      }
+
+      setPreferredLiveModes((prevModes) => ({
+        ...prevModes,
+        [cameraName]: next,
+      }));
     },
-    [setPreferredLiveModes, webRTCUsableStates],
+    [
+      preferredLiveModes,
+      setPreferredLiveModes,
+      webRTCUsableStates,
+      isRestreamedStates,
+      activeStreams,
+    ],
   );
 
   const [audioStates, setAudioStates] = useState<AudioState>({});

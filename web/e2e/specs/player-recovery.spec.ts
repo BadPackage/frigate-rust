@@ -87,7 +87,92 @@ test("WebRTC retries a cold camera and bounds retries after idle @mobile", async
       }),
     );
   });
-  await expect(body).toHaveAttribute("data-error", "startup");
+  await expect(body).toHaveAttribute("data-error", "webrtc-codec");
+});
+
+test("WebRTC lets go of the microphone when talk signaling drops @mobile", async ({
+  page,
+}) => {
+  await page.addScriptTag({
+    content: await playerScript(`
+    import { createRoot } from "react-dom/client";
+    import WebRTCPlayer from "./src/components/player/WebRTCPlayer";
+    window.sockets = [];
+    window.WebSocket = class extends EventTarget {
+      constructor() { super(); window.sockets.push(this); }
+      close() {}
+    };
+    navigator.mediaDevices.getUserMedia = async () => {
+      const stream = new AudioContext().createMediaStreamDestination().stream;
+      window.mic = stream.getAudioTracks()[0];
+      return stream;
+    };
+    createRoot(document.body).render(<WebRTCPlayer camera="test" microphoneEnabled
+      onMicrophoneError={(error) => document.body.dataset.micError = error} />);
+  `),
+  });
+  const body = page.locator("body");
+  await page.waitForFunction(
+    () => (window as Window & { sockets: WebSocket[] }).sockets.length === 2,
+  );
+  await page.evaluate(() => {
+    const { sockets } = window as Window & { sockets: WebSocket[] };
+    sockets[1].dispatchEvent(new Event("close"));
+  });
+  await expect(body).toHaveAttribute("data-mic-error", "disconnected");
+  expect(
+    await page.evaluate(
+      () => (window as Window & { mic: MediaStreamTrack }).mic.readyState,
+    ),
+  ).toBe("ended");
+});
+
+test("A stream the browser can't decode over WebRTC is not retried @mobile", async ({
+  page,
+}) => {
+  await page.addScriptTag({
+    content: await playerScript(`
+    import { createRoot } from "react-dom/client";
+    import LivePlayer from "./src/components/player/LivePlayer";
+    import { WsSendContext } from "./src/api/wsContext";
+    import { useState } from "react";
+    window.WebSocket = class extends EventTarget {
+      constructor() { super(); window.socket = this; }
+      close() {}
+    };
+    let count = 0;
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(config) {
+        super(config);
+        document.body.dataset.peers = ++count;
+      }
+    };
+    function Camera() {
+      const [mode, setMode] = useState("webrtc");
+      return <LivePlayer streamName="test" preferredLiveMode={mode}
+        cameraConfig={{name: "test", live: {streams: {Main:"test"}}, detect: {width:640,height:480}}}
+        showStillWithoutActivity={false}
+        onError={() => setMode("jsmpeg")} onResetLiveMode={() => setMode("webrtc")} />;
+    }
+    createRoot(document.body).render(<WsSendContext value={() => {}}><Camera /></WsSendContext>);
+  `),
+  });
+  const body = page.locator("body");
+  await expect(body).toHaveAttribute("data-peers", "1");
+  await page.evaluate(() => {
+    const { socket } = window as Window & { socket: WebSocket };
+    socket.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "error",
+          value: "codecs not matched: the browser can't play H265",
+        }),
+      }),
+    );
+  });
+  await expect(page.locator("video")).toHaveCount(0);
+  await page.clock.runFor(120000);
+  await expect(body).toHaveAttribute("data-peers", "1");
 });
 
 test("WebRTC retries after a disconnected peer and a first-frame timeout @mobile", async ({
@@ -145,8 +230,176 @@ test("WebRTC retries after a disconnected peer and a first-frame timeout @mobile
     peer.dispatchEvent(new Event("connectionstatechange"));
   });
   await expect(page.locator("video")).toHaveCount(0);
-  await page.clock.runFor(61000);
+  await page.clock.runFor(16000);
   await expect(body).toHaveAttribute("data-peers", "4");
+  await page.clock.runFor(45000);
+  await expect(body).toHaveAttribute("data-peers", "4");
+});
+
+test("WebRTC retries signaling that drops or a peer the server ended @mobile", async ({
+  page,
+}) => {
+  await page.addScriptTag({
+    content: await playerScript(`
+    import { createRoot } from "react-dom/client";
+    import WebRTCPlayer from "./src/components/player/WebRTCPlayer";
+    window.WebSocket = class extends EventTarget {
+      constructor() { super(); window.socket = this; }
+      close() { this.dispatchEvent(new Event("close")); }
+    };
+    let count = 0;
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(config) {
+        super(config);
+        document.body.dataset.peers = ++count;
+      }
+      async getStats() {
+        return [{ type: "inbound-rtp", kind: "video", framesDecoded: Date.now() }];
+      }
+    };
+    createRoot(document.body).render(<WebRTCPlayer camera="test"
+      onError={(error) => document.body.dataset.error = error} />);
+  `),
+  });
+  const body = page.locator("body");
+  const socket = (data?: string) =>
+    page.evaluate((message) => {
+      const { socket } = window as Window & { socket: WebSocket };
+      socket.dispatchEvent(
+        message === undefined
+          ? new Event("close")
+          : new MessageEvent("message", { data: message }),
+      );
+    }, data);
+
+  await expect(body).toHaveAttribute("data-peers", "1");
+  await socket();
+  await page.clock.runFor(500);
+  await expect(body).toHaveAttribute("data-peers", "1");
+  await page.clock.runFor(1000);
+  await expect(body).toHaveAttribute("data-peers", "2");
+  await socket(
+    JSON.stringify({ type: "webrtc/closed", value: "disconnected" }),
+  );
+  await page.clock.runFor(1500);
+  await expect(body).toHaveAttribute("data-peers", "3");
+  await expect(body).not.toHaveAttribute("data-error");
+  await socket();
+  await page.clock.runFor(1500);
+  await expect(body).toHaveAttribute("data-error", "startup");
+  await expect(body).toHaveAttribute("data-peers", "3");
+});
+
+test("WebRTC lets go of a hidden page after a grace period @mobile", async ({
+  page,
+}) => {
+  await page.addScriptTag({
+    content: await playerScript(`
+    import { createRoot } from "react-dom/client";
+    import WebRTCPlayer from "./src/components/player/WebRTCPlayer";
+    window.WebSocket = class extends EventTarget { close() {} };
+    let count = 0;
+    let open = 0;
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(config) {
+        super(config);
+        document.body.dataset.peers = ++count;
+        document.body.dataset.open = ++open;
+      }
+      close() {
+        super.close();
+        document.body.dataset.open = --open;
+      }
+      async getStats() {
+        return [{ type: "inbound-rtp", kind: "video", framesDecoded: Date.now() }];
+      }
+    };
+    createRoot(document.body).render(<WebRTCPlayer camera="test" />);
+  `),
+  });
+  const body = page.locator("body");
+  const visibility = (state: "hidden" | "visible") =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "visibilityState", {
+        value,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+
+  await expect(body).toHaveAttribute("data-open", "1");
+  await visibility("hidden");
+  await page.clock.runFor(2000);
+  await visibility("visible");
+  await page.clock.runFor(4000);
+  await expect(body).toHaveAttribute("data-open", "1");
+  await expect(body).toHaveAttribute("data-peers", "1");
+
+  await visibility("hidden");
+  await page.clock.runFor(6000);
+  await expect(body).toHaveAttribute("data-open", "0");
+  await visibility("visible");
+  await expect(body).toHaveAttribute("data-peers", "2");
+  await expect(body).toHaveAttribute("data-open", "1");
+
+  await page.locator("video").dispatchEvent("enterpictureinpicture");
+  await visibility("hidden");
+  await page.clock.runFor(6000);
+  await expect(body).toHaveAttribute("data-open", "1");
+  await page.locator("video").dispatchEvent("leavepictureinpicture");
+  await page.clock.runFor(6000);
+  await expect(body).toHaveAttribute("data-open", "0");
+});
+
+test("A stream that keeps failing is retried on a growing delay @mobile", async ({
+  page,
+}) => {
+  await page.addScriptTag({
+    content: await playerScript(`
+    import { createRoot } from "react-dom/client";
+    import LivePlayer from "./src/components/player/LivePlayer";
+    import { WsSendContext } from "./src/api/wsContext";
+    import { useState } from "react";
+    window.WebSocket = class extends EventTarget { close() {} };
+    let count = 0;
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(config) {
+        super(config);
+        document.body.dataset.peers = ++count;
+      }
+      async getStats() {
+        return [];
+      }
+    };
+    function Camera() {
+      const [mode, setMode] = useState("webrtc");
+      return <LivePlayer streamName="test" preferredLiveMode={mode}
+        cameraConfig={{name: "test", live: {streams: {Main:"test"}}, detect: {width:640,height:480}}}
+        showStillWithoutActivity={false}
+        onError={() => setMode("jsmpeg")} onResetLiveMode={() => setMode("webrtc")} />;
+    }
+    createRoot(document.body).render(<WsSendContext value={() => {}}><Camera /></WsSendContext>);
+  `),
+  });
+  const body = page.locator("body");
+  const video = page.locator("video");
+
+  await expect(body).toHaveAttribute("data-peers", "1");
+  await page.clock.runFor(17000);
+  await expect(body).toHaveAttribute("data-peers", "3");
+  await expect(video).toHaveCount(0);
+  await page.clock.runFor(12000);
+  await expect(body).toHaveAttribute("data-peers", "3");
+  await page.clock.runFor(4000);
+  await expect(body).toHaveAttribute("data-peers", "4");
+  await page.clock.runFor(16000);
+  await expect(body).toHaveAttribute("data-peers", "6");
+  await page.clock.runFor(5000);
+  await expect(video).toHaveCount(0);
+  await page.clock.runFor(24000);
+  await expect(body).toHaveAttribute("data-peers", "6");
+  await page.clock.runFor(7000);
+  await expect(body).toHaveAttribute("data-peers", "7");
 });
 
 test("Review keeps full frames after a brief wait at 4x @mobile", async ({

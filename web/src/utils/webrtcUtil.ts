@@ -43,8 +43,15 @@ function normalizeCodec(codec: string): string {
   return CODEC_ALIASES[upper] ?? upper;
 }
 
+let videoCodecs: string[] | undefined;
+
 /** The set of video codec names the browser can receive over WebRTC. */
 export function browserWebRTCVideoCodecs(): string[] {
+  videoCodecs ??= readWebRTCVideoCodecs();
+  return videoCodecs;
+}
+
+function readWebRTCVideoCodecs(): string[] {
   if (
     typeof RTCRtpReceiver === "undefined" ||
     typeof RTCRtpReceiver.getCapabilities !== "function"

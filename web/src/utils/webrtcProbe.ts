@@ -16,7 +16,7 @@ export type WebRTCProbeResult = {
   streamError?: boolean;
 };
 
-const PROBE_FAILURE_TTL_MS = 30_000;
+export const PROBE_FAILURE_TTL_MS = 30_000;
 
 let cachedProbe: {
   promise: Promise<WebRTCProbeResult>;

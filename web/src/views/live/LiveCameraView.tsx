@@ -167,7 +167,13 @@ export default function LiveCameraView({
   const [debug, setDebug] = useState(false);
   // error fallback latches, layered on top in preferredLiveMode
   const [webRTC, setWebRTC] = useState(false);
+  const [mseFallback, setMseFallback] = useState(false);
   const [lowBandwidth, setLowBandwidth] = useState(false);
+  const clearFallback = useCallback(() => {
+    setWebRTC(false);
+    setMseFallback(false);
+    setLowBandwidth(false);
+  }, []);
 
   const liveStreams = useMemo(
     () => Object.values(camera.live.streams || {}),
@@ -468,16 +474,21 @@ export default function LiveCameraView({
       return "jsmpeg";
     }
 
-    if (
-      !("MediaSource" in window || "ManagedMediaSource" in window) &&
-      isWebRTCAvailable
-    ) {
+    const mseSupported =
+      "MediaSource" in window || "ManagedMediaSource" in window;
+
+    if (mseFallback && isRestreamed && mseSupported) {
+      return "mse";
+    }
+
+    if (!mseSupported && isWebRTCAvailable) {
       return "webrtc";
     }
 
     return resolvedUserMode;
   }, [
     lowBandwidth,
+    mseFallback,
     forceLowBandwidth,
     mic,
     talkAvailable,
@@ -490,17 +501,15 @@ export default function LiveCameraView({
 
   // A latched error fallback would keep overriding the user's new choice.
   useEffect(() => {
-    setWebRTC(false);
-    setLowBandwidth(false);
-  }, [userPreferredLiveMode, streamName, forceLowBandwidth]);
+    clearFallback();
+  }, [userPreferredLiveMode, streamName, forceLowBandwidth, clearFallback]);
 
   // A fallback chosen before the verdict arrived was made on incomplete info.
   useEffect(() => {
     if (!webRTCVerdictPending) {
-      setWebRTC(false);
-      setLowBandwidth(false);
+      clearFallback();
     }
-  }, [webRTCVerdictPending]);
+  }, [webRTCVerdictPending, clearFallback]);
 
   const toggleMic = () => {
     setMic(!mic);
@@ -622,23 +631,43 @@ export default function LiveCameraView({
           return;
         }
 
-        // WebRTC can now be the user's own choice, so the fallback flag no
-        // longer implies untried: hopping to the mode that just failed sticks.
-        if (preferredLiveMode !== "webrtc" && webRTCUsable) {
+        // WebRTC and MSE stand in for each other once each, then jsmpeg
+        const mseSupported =
+          "MediaSource" in window || "ManagedMediaSource" in window;
+        if (
+          preferredLiveMode === "webrtc" &&
+          !webRTC &&
+          isRestreamed &&
+          mseSupported
+        ) {
+          setMseFallback(true);
+        } else if (
+          preferredLiveMode !== "webrtc" &&
+          !mseFallback &&
+          webRTCUsable
+        ) {
           setWebRTC(true);
         } else {
           setWebRTC(false);
+          setMseFallback(false);
           setLowBandwidth(true);
         }
       }
     },
-    [autoHandleError, preferredLiveMode, webRTCUsable],
+    [
+      autoHandleError,
+      preferredLiveMode,
+      webRTC,
+      mseFallback,
+      isRestreamed,
+      webRTCUsable,
+    ],
   );
 
   const resetStream = useCallback(() => {
-    setLowBandwidth(false);
+    clearFallback();
     resetAutoStream();
-  }, [resetAutoStream]);
+  }, [clearFallback, resetAutoStream]);
 
   const handleMicrophoneError = useCallback(
     (error: TwoWayTalkError) => {
@@ -928,7 +957,7 @@ export default function LiveCameraView({
                   containerRef={containerRef}
                   setFullResolution={setFullResolution}
                   onError={handleError}
-                  onResetLiveMode={() => setLowBandwidth(false)}
+                  onResetLiveMode={clearFallback}
                   onHealthSample={autoSelected ? onHealthSample : undefined}
                   streamAuto={autoSelected}
                   onMicrophoneError={handleMicrophoneError}

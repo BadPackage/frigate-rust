@@ -14,7 +14,11 @@ import {
   getPlaybackAudioCodecs,
   getStreamVideoCodecs,
 } from "@/utils/cameraUtil";
-import { probeWebRTCAvailability, resetWebRTCProbe } from "@/utils/webrtcProbe";
+import {
+  PROBE_FAILURE_TTL_MS,
+  probeWebRTCAvailability,
+  resetWebRTCProbe,
+} from "@/utils/webrtcProbe";
 
 // The stream server converts AAC (MPEG4-GENERIC) to Opus for WebRTC viewers.
 const WEBRTC_AUDIO_CODECS = new Set(["OPUS", "PCMA", "PCMU", "MPEG4-GENERIC"]);
@@ -181,9 +185,19 @@ export function useWebRTCGloballyAvailable(
       }
     };
 
+    // a kiosk never changes visibility, so a failed probe also retries on a
+    // timer once the cached failure has expired
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        setRetryToken((token) => token + 1);
+      }
+    }, PROBE_FAILURE_TTL_MS + 1000);
+
     document.addEventListener("visibilitychange", onVisibilityChange);
-    return () =>
+    return () => {
+      clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [probe.state]);
 
   useEffect(() => {

@@ -12,10 +12,10 @@ export type LiveStreamMetadata = {
   producers: LiveProducerMetadata[];
 };
 
-// mse-codec is the stream server's proof that it has no codec this browser plays;
-// mse-decode also covers transient Safari failures
+// mse-codec and webrtc-codec are the stream server's proof that it has no codec
+// this browser plays; mse-decode also covers transient Safari failures
 export type LivePlayerError =
-  "stalled" | "startup" | "mse-decode" | "mse-codec";
+  "stalled" | "startup" | "mse-decode" | "mse-codec" | "webrtc-codec";
 
 // one second of delivery from the playing transport
 export type LiveHealthSample = {
@@ -27,7 +27,7 @@ export type LiveHealthSample = {
 // why auto is playing below the top stream
 export type LiveAutoReason = "bandwidth" | "codec" | "saveData" | "floor";
 
-export type TwoWayTalkError = "microphone" | "refused";
+export type TwoWayTalkError = "microphone" | "refused" | "disconnected";
 
 export type WebRTCUnavailableReason =
   | "browser"
