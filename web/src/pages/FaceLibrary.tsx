@@ -498,7 +498,7 @@ export default function FaceLibrary() {
                 }
                 className="flex gap-2"
               >
-                <AddFaceIcon className="size-7 rounded-md p-1 text-secondary-foreground" />
+                <AddFaceIcon className="size-7 rounded-md p-1" />
                 {isDesktop &&
                   (pageToggle == "train"
                     ? t("button.trainFaces")
@@ -512,7 +512,7 @@ export default function FaceLibrary() {
                 setDeleteDialogOpen({ name: pageToggle, ids: selectedFaces })
               }
             >
-              <LuTrash2 className="size-7 rounded-md p-1 text-secondary-foreground" />
+              <LuTrash2 className="size-7 rounded-md p-1" />
               {isDesktop && t("button.deleteFaceAttempts")}
             </Button>
           </div>
