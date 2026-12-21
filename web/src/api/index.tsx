@@ -1,7 +1,7 @@
 import { baseUrl } from "./baseUrl";
 import { SWRConfig } from "swr";
 import { WsProvider } from "./WsProvider";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { ReactNode } from "react";
 import {
   getLoginUrl,
@@ -9,25 +9,18 @@ import {
   setRedirectingToLogin,
 } from "./auth-redirect";
 
-axios.defaults.baseURL = `${baseUrl}api/`;
-
 type ApiProviderType = {
   children?: ReactNode;
   options?: Record<string, unknown>;
 };
 
 export function ApiProvider({ children, options }: ApiProviderType) {
-  axios.defaults.headers.common = {
-    "X-CSRF-TOKEN": 1,
-    "X-CACHE-BYPASS": 1,
-  };
-
   return (
     <SWRConfig
       value={{
         fetcher: (key) => {
           const [path, params] = Array.isArray(key) ? key : [key, undefined];
-          return axios.get(path, { params }).then((res) => res.data);
+          return apiClient.get(path, { params }).then((res) => res.data);
         },
         onError: (error, _key) => {
           if (

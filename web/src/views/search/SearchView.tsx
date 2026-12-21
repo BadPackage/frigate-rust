@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { SearchFilter, SearchResult, SearchSource } from "@/types/search";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isDesktop, isMobileOnly } from "react-device-detect";
+import { isDesktop, isMobileOnly } from "@/utils/device";
 import { LuImage, LuSearchX, LuText } from "react-icons/lu";
 import useSWR from "swr";
 import ExploreView from "../explore/ExploreView";
@@ -18,7 +18,6 @@ import useKeyboardListener, {
 } from "@/hooks/use-keyboard-listener";
 import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import InputWithTags from "@/components/input/InputWithTags";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { formatDateToLocaleString } from "@/utils/dateUtil";
 import SearchThumbnailFooter from "@/components/card/SearchThumbnailFooter";
 import ExploreSettings from "@/components/settings/SearchSettings";
@@ -550,7 +549,7 @@ export default function SearchView({
         )}
 
         {hasExistingSearch && (
-          <ScrollArea className="w-full whitespace-nowrap lg:ml-[35%]">
+          <div className="no-scrollbar w-full min-w-0 overflow-x-auto whitespace-nowrap lg:ml-[35%]">
             <div className="flex flex-row gap-2">
               {selectedObjects.length == 0 ? (
                 <>
@@ -569,7 +568,6 @@ export default function SearchView({
                     filter={searchFilter}
                     onUpdateFilter={onUpdateFilter}
                   />
-                  <ScrollBar orientation="horizontal" className="h-0" />
                 </>
               ) : (
                 <div
@@ -588,7 +586,7 @@ export default function SearchView({
                 </div>
               )}
             </div>
-          </ScrollArea>
+          </div>
         )}
       </div>
 

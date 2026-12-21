@@ -43,7 +43,7 @@ import {
   ExportJob,
 } from "@/types/export";
 import OptionAndInputDialog from "@/components/overlay/dialog/OptionAndInputDialog";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { FrigateConfig } from "@/types/frigateConfig";
 
 import {
@@ -54,7 +54,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isMobile, isMobileOnly } from "react-device-detect";
+import { isMobile, isMobileOnly } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 
 import { IoMdArrowRoundBack } from "react-icons/io";
@@ -267,7 +267,7 @@ function Exports() {
       await updateExports(removeDeleted, { revalidate: false });
 
       try {
-        await axios.post("exports/delete", { ids });
+        await apiClient.post("exports/delete", { ids });
         await updateExports();
         await updateCases();
       } catch (err) {
@@ -398,7 +398,7 @@ function Exports() {
 
   const onHandleRename = useCallback(
     (id: string, update: string) => {
-      axios
+      apiClient
         .patch(`export/${id}/rename`, {
           name: update,
         })
@@ -483,9 +483,12 @@ function Exports() {
     ) => {
       try {
         if (exportCaseId) {
-          await axios.patch(`cases/${exportCaseId}`, payload);
+          await apiClient.patch(`cases/${exportCaseId}`, payload);
         } else {
-          const response = await axios.post("cases", payload);
+          const response = await apiClient.post<{ id: string }>(
+            "cases",
+            payload,
+          );
           setSelectedCaseId(response.data.id);
         }
 
@@ -529,7 +532,7 @@ function Exports() {
     }
 
     try {
-      await axios.delete(`cases/${caseToDelete.id}`, {
+      await apiClient.delete(`cases/${caseToDelete.id}`, {
         params: deleteExportsWithCase ? { delete_exports: true } : undefined,
       });
       if (selectedCaseId === caseToDelete.id) {
@@ -555,7 +558,7 @@ function Exports() {
   const handleRemoveExportFromCase = useCallback(
     async (exportedRecording: Export) => {
       try {
-        await axios.post("exports/reassign", {
+        await apiClient.post("exports/reassign", {
           ids: [exportedRecording.id],
           export_case_id: null,
         });
@@ -1382,7 +1385,7 @@ function CaseAddExportDialog({
 
     setIsAdding(true);
     try {
-      await axios.post("exports/reassign", {
+      await apiClient.post("exports/reassign", {
         ids: selectedIds,
         export_case_id: exportCase.id,
       });
@@ -1511,7 +1514,7 @@ function CaseAssignmentDialog({
       if (!exportToAssign) return;
 
       try {
-        await axios.post("exports/reassign", {
+        await apiClient.post("exports/reassign", {
           ids: [exportToAssign.id],
           export_case_id: caseId,
         });
@@ -1539,7 +1542,7 @@ function CaseAssignmentDialog({
       if (!exportToAssign) return;
 
       try {
-        const createResp = await axios.post("cases", {
+        const createResp = await apiClient.post<{ id: string }>("cases", {
           name,
           description,
         });
@@ -1547,7 +1550,7 @@ function CaseAssignmentDialog({
         const newCaseId: string | undefined = createResp.data?.id;
 
         if (newCaseId) {
-          await axios.post("exports/reassign", {
+          await apiClient.post("exports/reassign", {
             ids: [exportToAssign.id],
             export_case_id: newCaseId,
           });

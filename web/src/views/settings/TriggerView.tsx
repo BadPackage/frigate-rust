@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import useSWR from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Button } from "@/components/ui/button";
 import Heading from "@/components/ui/heading";
 import { Badge } from "@/components/ui/badge";
@@ -43,7 +43,7 @@ import { useTriggers } from "@/api/ws";
 import { useCameraFriendlyName } from "@/hooks/use-camera-friendly-name";
 import { ConfigFieldMessage } from "@/components/config-form/ConfigFieldMessage";
 import { useDocDomain } from "@/hooks/use-doc-domain";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 
 type ConfigSetBody = {
   requires_restart: number;
@@ -168,9 +168,12 @@ export default function TriggerView({ selectedCamera }: TriggerViewProps) {
       const embeddingUrl = isEdit
         ? `/trigger/embedding/${selectedCamera}/${name}`
         : `/trigger/embedding?camera_name=${selectedCamera}&name=${name}`;
-      const embeddingMethod = isEdit ? axios.put : axios.post;
+      const embeddingMethod = isEdit ? apiClient.put : apiClient.post;
 
-      embeddingMethod(embeddingUrl, embeddingBody)
+      embeddingMethod<{ success: boolean; message: string }>(
+        embeddingUrl,
+        embeddingBody,
+      )
         .then((embeddingResponse) => {
           if (embeddingResponse.data.success) {
             const configBody: ConfigSetBody = {
@@ -196,7 +199,7 @@ export default function TriggerView({ selectedCamera }: TriggerViewProps) {
               update_topic: `config/cameras/${selectedCamera}/semantic_search`,
             };
 
-            return axios
+            return apiClient
               .put("config/set", configBody)
               .then(async (configResponse) => {
                 if (configResponse.status === 200) {
@@ -273,8 +276,8 @@ export default function TriggerView({ selectedCamera }: TriggerViewProps) {
       setIsLoading(true);
       if (selectedTrigger?.name && selectedTrigger.name !== trigger.name) {
         // Handle rename: delete old trigger, update config, then save new trigger
-        axios
-          .delete(
+        apiClient
+          .delete<{ success: boolean; message: string }>(
             `/trigger/embedding/${selectedCamera}/${selectedTrigger.name}`,
           )
           .then((embeddingResponse) => {
@@ -296,7 +299,7 @@ export default function TriggerView({ selectedCamera }: TriggerViewProps) {
               },
               update_topic: `config/cameras/${selectedCamera}/semantic_search`,
             };
-            return axios.put("config/set", deleteConfigBody);
+            return apiClient.put("config/set", deleteConfigBody);
           })
           .then((configResponse) => {
             if (configResponse.status !== 200) {
@@ -325,8 +328,10 @@ export default function TriggerView({ selectedCamera }: TriggerViewProps) {
   const onDelete = useCallback(
     (name: string) => {
       setIsLoading(true);
-      axios
-        .delete(`/trigger/embedding/${selectedCamera}/${name}`)
+      apiClient
+        .delete<{ success: boolean; message: string }>(
+          `/trigger/embedding/${selectedCamera}/${name}`,
+        )
         .then((embeddingResponse) => {
           if (embeddingResponse.data.success) {
             const configBody: ConfigSetBody = {
@@ -345,7 +350,7 @@ export default function TriggerView({ selectedCamera }: TriggerViewProps) {
               update_topic: `config/cameras/${selectedCamera}/semantic_search`,
             };
 
-            return axios
+            return apiClient
               .put("config/set", configBody)
               .then(async (configResponse) => {
                 if (configResponse.status === 200) {

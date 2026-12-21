@@ -1,6 +1,6 @@
 import { Button } from "../ui/button";
 import { FaFilter } from "react-icons/fa";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { PolygonType } from "@/types/canvas";

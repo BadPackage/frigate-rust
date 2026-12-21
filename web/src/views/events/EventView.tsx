@@ -49,7 +49,7 @@ import {
   getDurationFromTimestamps,
   getEndOfDayTimestamp,
 } from "@/utils/dateUtil";
-import axios from "axios";
+import apiClient from "@/api/client";
 import {
   MutableRefObject,
   useCallback,
@@ -58,7 +58,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isDesktop, isMobile, isMobileOnly } from "react-device-detect";
+import { isDesktop, isMobile, isMobileOnly } from "@/utils/device";
 import { MdCircle } from "react-icons/md";
 import { FiMoreVertical } from "react-icons/fi";
 import { IoMdArrowRoundBack } from "react-icons/io";
@@ -284,7 +284,7 @@ export default function EventView({
         ? review.end_time + REVIEW_PADDING
         : Date.now() / 1000;
 
-      axios
+      apiClient
         .post(
           `export/${review.camera}/start/${review.start_time - REVIEW_PADDING}/end/${endTime}`,
           { playback: "realtime", image_path: review.thumb_path },

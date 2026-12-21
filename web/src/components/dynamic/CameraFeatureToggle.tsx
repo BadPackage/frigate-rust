@@ -4,7 +4,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { cn } from "@/lib/utils";
 import ActivityIndicator from "../indicators/activity-indicator";
 

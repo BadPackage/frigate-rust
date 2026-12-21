@@ -27,7 +27,7 @@ import { useTranslation } from "react-i18next";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { CameraNameLabel } from "../camera/FriendlyNameLabel";
 import { isReplayCamera } from "@/utils/cameraUtil";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { cn } from "@/lib/utils";
 import {
   MobilePage,

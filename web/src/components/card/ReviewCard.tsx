@@ -3,7 +3,7 @@ import { useFormattedTimestamp, use24HourTime } from "@/hooks/use-date-utils";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { REVIEW_PADDING, ReviewSegment } from "@/types/review";
 import { getIconForLabel } from "@/utils/iconUtil";
-import { isDesktop, isIOS, isSafari } from "react-device-detect";
+import { isDesktop, isIOS, isSafari } from "@/utils/device";
 import useSWR from "swr";
 import TimeAgo from "../dynamic/TimeAgo";
 import { useCallback, useRef, useState } from "react";
@@ -29,7 +29,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Drawer, DrawerContent } from "../ui/drawer";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import useKeyboardListener from "@/hooks/use-keyboard-listener";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
@@ -69,7 +69,7 @@ export default function ReviewCard({
   const bypassDialogRef = useRef(false);
 
   const onMarkAsReviewed = useCallback(async () => {
-    await axios.post(`reviews/viewed`, { ids: [event.id] });
+    await apiClient.post(`reviews/viewed`, { ids: [event.id] });
     event.has_been_reviewed = true;
     setOptionsOpen(false);
   }, [event]);
@@ -81,7 +81,7 @@ export default function ReviewCard({
 
     const genAiTitle = event.data.metadata?.title?.trim();
 
-    axios
+    apiClient
       .post(
         `export/${event.camera}/start/${event.start_time - REVIEW_PADDING}/end/${endTime}`,
         {
@@ -116,7 +116,7 @@ export default function ReviewCard({
   }, [event, t]);
 
   const onDelete = useCallback(async () => {
-    await axios.post(`reviews/delete`, { ids: [event.id] });
+    await apiClient.post(`reviews/delete`, { ids: [event.id] });
     event.id = "";
     setOptionsOpen(false);
   }, [event]);

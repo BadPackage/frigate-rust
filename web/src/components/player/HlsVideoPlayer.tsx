@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import Hls, { HlsConfig } from "hls.js";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { TransformComponent, TransformWrapper } from "react-zoom-pan-pinch";
 import VideoControls from "./VideoControls";
 import { VideoResolutionType } from "@/types/live";

@@ -1,4 +1,4 @@
-import { isSafari } from "react-device-detect";
+import { isSafari } from "@/utils/device";
 import { Skeleton } from "../ui/skeleton";
 import { cn } from "@/lib/utils";
 

@@ -1,3 +1,4 @@
+import { getPath } from "@/utils/configData";
 import { FieldTemplateProps, StrictRJSFSchema, UiSchema } from "@rjsf/utils";
 import {
   getTemplate,
@@ -29,9 +30,8 @@ import {
   normalizeFieldValue,
 } from "../utils";
 import { normalizeOverridePath } from "../utils/overrides";
-import get from "lodash/get";
 import { ConfigFieldMessage } from "../../ConfigFieldMessage";
-import isEqual from "lodash/isEqual";
+import { isEqual } from "@/utils/isEqual";
 import { SPLIT_ROW_CLASS_NAME } from "@/components/card/SettingsGroupCard";
 
 function _isArrayItemInAdditionalProperty(
@@ -171,7 +171,7 @@ export function FieldTemplate(props: FieldTemplateProps) {
     formContext?.formData,
   );
   let baselineValue = baselineFormData
-    ? get(baselineFormData, normalizedFieldPath)
+    ? getPath(baselineFormData, normalizedFieldPath)
     : undefined;
   if (baselineValue === undefined || baselineValue === null) {
     if (schema.default !== undefined && schema.default !== null) {

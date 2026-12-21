@@ -13,7 +13,7 @@ import { Button } from "../ui/button";
 import { copy } from "@/utils/browserUtil";
 import { CameraConfig } from "@/types/frigateConfig";
 import { useEffect, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Toaster } from "../ui/sonner";
 import { Trans, useTranslation } from "react-i18next";
@@ -34,8 +34,8 @@ export default function CameraInfoDialog({
   const [keyframeInfo, setKeyframeInfo] = useState<KeyframeAnalysis>();
 
   useEffect(() => {
-    axios
-      .get("ffprobe", {
+    apiClient
+      .get<Ffprobe[]>("ffprobe", {
         params: {
           paths: `camera:${camera.name}`,
         },

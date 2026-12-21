@@ -1,10 +1,8 @@
 // Hook to detect when camera config overrides global defaults
+import { getPath, setPath } from "@/utils/configData";
 import { useMemo } from "react";
 import useSWR from "swr";
-import cloneDeep from "lodash/cloneDeep";
-import isEqual from "lodash/isEqual";
-import get from "lodash/get";
-import set from "lodash/set";
+import { isEqual } from "@/utils/isEqual";
 import type { RJSFSchema } from "@rjsf/utils";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { JsonObject, JsonValue } from "@/types/configForm";
@@ -53,7 +51,7 @@ export function normalizeConfigValue(value: unknown): JsonValue {
  */
 function stripHiddenPaths(value: JsonValue, hiddenFields: string[]): JsonValue {
   if (hiddenFields.length === 0 || !isJsonObject(value)) return value;
-  const cloned = cloneDeep(value) as JsonObject;
+  const cloned = structuredClone(value) as JsonObject;
   for (const path of hiddenFields) {
     if (!path) continue;
     unsetWithWildcard(cloned as Record<string, unknown>, path);
@@ -93,9 +91,9 @@ function stripAutoDerivedMissingFromGlobal(
 ): JsonValue {
   const fields = AUTO_DERIVED_FIELDS[sectionPath];
   if (!fields || !isJsonObject(cameraValue)) return cameraValue;
-  const cloned = cloneDeep(cameraValue) as JsonObject;
+  const cloned = structuredClone(cameraValue) as JsonObject;
   for (const path of fields) {
-    if (get(globalValue, path) === undefined) {
+    if (getPath(globalValue, path) === undefined) {
       unsetWithWildcard(cloned as Record<string, unknown>, path);
     }
   }
@@ -199,7 +197,7 @@ function isAutoDerivedMissingFromGlobal(
   const fields = AUTO_DERIVED_FIELDS[sectionPath];
   if (!fields) return false;
   if (!fields.includes(fieldPath)) return false;
-  const value = get(globalValue as JsonObject, fieldPath);
+  const value = getPath(globalValue as JsonObject, fieldPath);
   return value === undefined || value === null;
 }
 
@@ -261,9 +259,9 @@ function pickFields(value: unknown, fields: string[]): JsonObject {
   const result: JsonObject = {};
   fields.forEach((path) => {
     if (!path) return;
-    const fieldValue = get(value as JsonObject, path);
+    const fieldValue = getPath(value as JsonObject, path);
     if (fieldValue !== undefined) {
-      set(result, path, fieldValue);
+      setPath(result, path, fieldValue);
     }
   });
   return result;
@@ -311,7 +309,7 @@ export function useConfigOverride({
       };
     }
 
-    const globalValue = get(config, sectionPath);
+    const globalValue = getPath<JsonValue>(config, sectionPath);
 
     if (!cameraName) {
       return {
@@ -320,8 +318,8 @@ export function useConfigOverride({
         cameraValue: globalValue,
         getFieldOverride: (fieldPath: string): OverrideStatus => ({
           isOverridden: false,
-          globalValue: get(globalValue, fieldPath),
-          cameraValue: get(globalValue, fieldPath),
+          globalValue: getPath(globalValue, fieldPath),
+          cameraValue: getPath(globalValue, fieldPath),
         }),
         resetToGlobal: () => globalValue,
       };
@@ -406,8 +404,8 @@ export function useConfigOverride({
      * Get override status for a specific field within the section
      */
     const getFieldOverride = (fieldPath: string): OverrideStatus => {
-      const globalFieldValue = get(normalizedGlobalValue, fieldPath);
-      const cameraFieldValue = get(normalizedCameraValue, fieldPath);
+      const globalFieldValue = getPath(normalizedGlobalValue, fieldPath);
+      const cameraFieldValue = getPath(normalizedCameraValue, fieldPath);
 
       if (
         isAutoDerivedMissingFromGlobal(
@@ -438,7 +436,7 @@ export function useConfigOverride({
      */
     const resetToGlobal = (fieldPath?: string) => {
       if (fieldPath) {
-        return get(normalizedGlobalValue, fieldPath);
+        return getPath(normalizedGlobalValue, fieldPath);
       }
       return normalizedGlobalValue;
     };
@@ -604,8 +602,8 @@ function collectFieldDeltas(
     }
     const deltas: FieldDelta[] = [];
     for (const path of compareFields) {
-      const g = get(globalValue, path);
-      const c = get(cameraValue, path);
+      const g = getPath(globalValue, path);
+      const c = getPath(cameraValue, path);
       if (!isEqual(g, c)) {
         deltas.push({ fieldPath: path, globalValue: g, cameraValue: c });
       }
@@ -686,7 +684,7 @@ function getEffectiveGlobalBaseline(
   compareFields?: string[],
   schema?: RJSFSchema,
 ): JsonValue {
-  const rawGlobalValue = get(config, sectionPath);
+  const rawGlobalValue = getPath(config, sectionPath);
   if (rawGlobalValue != null) {
     return normalizeConfigValue(rawGlobalValue);
   }
@@ -726,7 +724,7 @@ function deriveSyntheticGlobalValue(
   for (const path of allPaths) {
     const counts = new Map<string, { value: unknown; count: number }>();
     for (const cam of cameras) {
-      const v = get(cam, path);
+      const v = getPath(cam, path);
       const key = JSON.stringify(v ?? null);
       const existing = counts.get(key);
       if (existing) {
@@ -740,7 +738,7 @@ function deriveSyntheticGlobalValue(
       if (!modal || entry.count > modal.count) modal = entry;
     }
     if (modal) {
-      set(baseline, path, modal.value);
+      setPath(baseline, path, modal.value);
     }
   }
   return baseline;
@@ -838,8 +836,8 @@ export function useCamerasOverridingSection(
           if (deltasByPath.has(path)) continue;
           if (isCrossCameraIgnoredPath(path)) continue;
           if (!isPathAllowed(path, compareFields)) continue;
-          const g = get(effectiveGlobalValue, path);
-          const p = get(normalizedProfile, path);
+          const g = getPath(effectiveGlobalValue, path);
+          const p = getPath(normalizedProfile, path);
           if (!isEqual(g, p)) {
             deltasByPath.set(path, {
               fieldPath: path,
@@ -992,8 +990,8 @@ export function useProfileSectionDeltas(
       ) {
         continue;
       }
-      const baseField = get(baseValue, path);
-      const profileField = get(profileValue, path);
+      const baseField = getPath(baseValue, path);
+      const profileField = getPath(profileValue, path);
       if (!isEqual(baseField, profileField)) {
         deltas.push({
           fieldPath: path,

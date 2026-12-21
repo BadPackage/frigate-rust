@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef } from "react";
-import { isMobileOnly } from "react-device-detect";
+import { isMobileOnly } from "@/utils/device";
 import { LuPause, LuPlay } from "react-icons/lu";
 import {
   DropdownMenu,

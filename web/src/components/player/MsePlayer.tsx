@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isIOS, isSafari } from "react-device-detect";
+import { isIOS, isSafari } from "@/utils/device";
 
 type MSEPlayerProps = {
   camera: string;

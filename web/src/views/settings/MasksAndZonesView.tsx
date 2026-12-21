@@ -27,7 +27,7 @@ import MotionMaskEditPane from "@/components/settings/MotionMaskEditPane";
 import ObjectMaskEditPane from "@/components/settings/ObjectMaskEditPane";
 import PolygonItem from "@/components/settings/PolygonItem";
 import { Link } from "react-router-dom";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 
 import { useSearchEffect } from "@/hooks/use-overlay-state";
 import { useTranslation } from "react-i18next";

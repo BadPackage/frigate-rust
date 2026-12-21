@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Button, buttonVariants } from "../ui/button";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { HiTrash } from "react-icons/hi";
 import {
   AlertDialog,
@@ -39,7 +39,7 @@ export default function SearchActionGroup({
   }, [setSelectedObjects]);
 
   const onDelete = useCallback(async () => {
-    await axios
+    await apiClient
       .delete(`events/`, {
         data: { event_ids: selectedObjects },
       })

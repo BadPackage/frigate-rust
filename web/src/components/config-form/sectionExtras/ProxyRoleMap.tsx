@@ -1,9 +1,7 @@
+import { getPath, setPath } from "@/utils/configData";
 import { useMemo } from "react";
 import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
-import cloneDeep from "lodash/cloneDeep";
-import get from "lodash/get";
-import set from "lodash/set";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -34,12 +32,12 @@ export default function ProxyRoleMap({ formContext }: SectionRendererProps) {
     (formContext?.formData as JsonObject | undefined) ?? EMPTY_FORM_DATA;
   const onFormDataChange = formContext?.onFormDataChange;
 
-  const roleHeader = get(fullFormData, "header_map.role");
+  const roleHeader = getPath(fullFormData, "header_map.role");
   const hasRoleHeader =
     typeof roleHeader === "string" && roleHeader.trim().length > 0;
 
   const roleMap = useMemo(() => {
-    const roleMapValue = get(fullFormData, "header_map.role_map");
+    const roleMapValue = getPath(fullFormData, "header_map.role_map");
     return isJsonObject(roleMapValue)
       ? (roleMapValue as Record<string, string[]>)
       : {};
@@ -67,8 +65,8 @@ export default function ProxyRoleMap({ formContext }: SectionRendererProps) {
   const nextRole = roleOptions.find((role) => !usedRoles.has(role));
 
   const updateRoleMap = (nextRoleMap: Record<string, string[]>) => {
-    const nextFormData = cloneDeep(fullFormData) as JsonObject;
-    set(nextFormData, "header_map.role_map", nextRoleMap);
+    const nextFormData = structuredClone(fullFormData) as JsonObject;
+    setPath(nextFormData, "header_map.role_map", nextRoleMap);
     onFormDataChange(nextFormData as ConfigSectionData);
   };
 

@@ -5,7 +5,7 @@ import { Separator } from "@/components/ui/separator";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { useJobStatus } from "@/api/ws";
 import { Switch } from "@/components/ui/switch";
@@ -65,20 +65,12 @@ export default function MediaSyncSettingsView() {
     setIsSubmitting(true);
 
     try {
-      const response = await axios.post(
-        "/media/sync",
-        {
-          dry_run: dryRun,
-          media_types: selectedMediaTypes,
-          force: force,
-          verbose: verbose,
-        },
-        {
-          headers: {
-            "Content-Type": "application/json",
-          },
-        },
-      );
+      const response = await apiClient.post("/media/sync", {
+        dry_run: dryRun,
+        media_types: selectedMediaTypes,
+        force: force,
+        verbose: verbose,
+      });
 
       if (response.status === 202) {
         toast.success(t("maintenance.sync.started"), {
@@ -88,7 +80,7 @@ export default function MediaSyncSettingsView() {
       }
     } catch (error) {
       const alreadyRunning =
-        axios.isAxiosError(error) && error.response?.status === 409;
+        apiClient.isApiError(error) && error.response?.status === 409;
       toast.error(
         t(
           alreadyRunning

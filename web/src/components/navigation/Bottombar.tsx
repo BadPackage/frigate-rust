@@ -8,7 +8,7 @@ import { useIsAdmin } from "@/hooks/use-is-admin";
 import GeneralSettings from "../menu/GeneralSettings";
 import useNavigation from "@/hooks/use-navigation";
 import { cn } from "@/lib/utils";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { isPWA } from "@/utils/isPWA";
 
 function Bottombar() {

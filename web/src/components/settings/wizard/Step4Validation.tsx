@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import { LuRotateCcw, LuInfo } from "react-icons/lu";
 import { useState, useCallback, useMemo, useEffect } from "react";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import MSEPlayer from "@/components/player/MsePlayer";
 import { WizardFormData, StreamConfig, TestResult } from "@/types/cameraWizard";
@@ -20,7 +20,11 @@ import { FaCircleCheck, FaTriangleExclamation } from "react-icons/fa6";
 import { LuX } from "react-icons/lu";
 import { Card, CardContent } from "../../ui/card";
 import { maskUri } from "@/utils/cameraUtil";
-import { ffprobeToTestResult, getStreamIssues } from "@/utils/streamIssues";
+import {
+  type FfprobeEntry,
+  ffprobeToTestResult,
+  getStreamIssues,
+} from "@/utils/streamIssues";
 
 type Step4ValidationProps = {
   wizardData: Partial<WizardFormData>;
@@ -70,21 +74,21 @@ export default function Step4Validation({
   const performStreamValidation = useCallback(
     async (stream: StreamConfig): Promise<TestResult> => {
       try {
-        const response = await axios.get("ffprobe", {
+        const response = await apiClient.get<FfprobeEntry[]>("ffprobe", {
           params: { paths: stream.url, detailed: true },
           timeout: 10000,
         });
 
         return ffprobeToTestResult(response.data?.[0]);
       } catch (error) {
-        const axiosError = error as {
+        const apiError = error as {
           response?: { data?: { message?: string; detail?: string } };
           message?: string;
         };
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
-          axiosError.message ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
+          apiError.message ||
           "Connection failed";
 
         return { success: false, error: errorMessage };
@@ -101,7 +105,7 @@ export default function Step4Validation({
       }
 
       try {
-        const response = await axios.get<LiveStreamMetadata>(
+        const response = await apiClient.get<LiveStreamMetadata>(
           `restream/streams/${restreamId}`,
         );
 
@@ -607,7 +611,7 @@ function StreamPreview({
 
   const handleReload = useCallback(async () => {
     if (streamId) {
-      axios.delete(`restream/streams/${streamId}`).catch(() => {
+      apiClient.delete(`restream/streams/${streamId}`).catch(() => {
         // do nothing on cleanup errors - the stream server won't consume the streams
       });
     }
@@ -619,7 +623,7 @@ function StreamPreview({
 
   useEffect(() => {
     const streamUrl = stream.useFfmpeg ? `ffmpeg:${stream.url}` : stream.url;
-    axios
+    apiClient
       .put(`restream/streams/${streamId}`, null, {
         params: { src: streamUrl },
       })
@@ -635,7 +639,7 @@ function StreamPreview({
       });
 
     return () => {
-      axios.delete(`restream/streams/${streamId}`).catch(() => {
+      apiClient.delete(`restream/streams/${streamId}`).catch(() => {
         // do nothing on cleanup errors - the stream server won't consume the streams
       });
     };

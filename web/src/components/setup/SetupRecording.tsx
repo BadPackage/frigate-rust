@@ -6,7 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import axios from "axios";
+import apiClient from "@/api/client";
 import useSWR from "swr";
 
 const EVENTS = "events";
@@ -56,7 +56,7 @@ export default function SetupRecording({
         record.continuous = { days: mode === CONTINUOUS ? retentionDays : 0 };
       }
 
-      await axios.put("config/set", {
+      await apiClient.put("config/set", {
         config_data: { record },
         requires_restart: 1,
       });

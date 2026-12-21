@@ -566,3 +566,27 @@ html {
 @utility system-card {
   @apply min-w-0 rounded-xl border border-secondary bg-background_alt p-4;
 }
+
+[data-reorder-list] > [data-drop="before"] {
+  box-shadow: 0 -2px var(--color-selected);
+}
+[data-reorder-list] > [data-drop="after"] {
+  box-shadow: 0 2px var(--color-selected);
+}
+
+@keyframes reveal-strip {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes hide-strip {
+  from {
+    clip-path: inset(0);
+  }
+  to {
+    clip-path: inset(0 100% 0 0);
+  }
+}

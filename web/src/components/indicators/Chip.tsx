@@ -1,8 +1,8 @@
 import { cn } from "@/lib/utils";
 import { LogSeverity } from "@/types/log";
 import { ReactNode } from "react";
-import { isIOS } from "react-device-detect";
-import { AnimatePresence, motion } from "framer-motion";
+import { isIOS } from "@/utils/device";
+import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { useTranslation } from "react-i18next";
 
 type ChipProps = {
@@ -18,31 +18,27 @@ export default function Chip({
   in: inProp = true,
   onClick,
 }: ChipProps) {
+  if (!useAnimatedPresence(inProp, 500)) return null;
   return (
-    <AnimatePresence>
-      {inProp && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.5, ease: "easeInOut" }}
-          className={cn(
-            "flex items-center rounded-2xl px-2 py-1.5",
-            className,
-            !isIOS && "z-10",
-          )}
-          onClick={(e) => {
-            e.stopPropagation();
-
-            if (onClick) {
-              onClick();
-            }
-          }}
-        >
-          {children}
-        </motion.div>
+    <div
+      className={cn(
+        "flex items-center rounded-2xl px-2 py-1.5 duration-500 ease-in-out",
+        inProp
+          ? "animate-in fade-in"
+          : "pointer-events-none animate-out fill-mode-forwards fade-out",
+        className,
+        !isIOS && "z-10",
       )}
-    </AnimatePresence>
+      onClick={(e) => {
+        e.stopPropagation();
+
+        if (onClick) {
+          onClick();
+        }
+      }}
+    >
+      {children}
+    </div>
   );
 }
 

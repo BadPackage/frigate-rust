@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Trans } from "react-i18next";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -64,7 +64,7 @@ export default function DeleteCameraDialog({
     setIsDeleting(true);
 
     try {
-      await axios.delete(
+      await apiClient.delete(
         `cameras/${selectedCamera}?delete_exports=${deleteExports}`,
       );
       toast.success(
@@ -79,7 +79,7 @@ export default function DeleteCameraDialog({
       onDeleted();
     } catch (error) {
       const errorMessage =
-        axios.isAxiosError(error) &&
+        apiClient.isApiError(error) &&
         (error.response?.data?.message || error.response?.data?.detail)
           ? error.response?.data?.message || error.response?.data?.detail
           : t("cameraManagement.deleteCameraDialog.error", {

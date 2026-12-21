@@ -19,7 +19,7 @@ import {
   Job,
 } from "@/types/ws";
 import { FrigateStats } from "@/types/stats";
-import { isEqual } from "lodash";
+import { isEqual } from "@/utils/isEqual";
 import { WsSendContext } from "./wsContext";
 import type { Update, WsSend } from "./wsContext";
 

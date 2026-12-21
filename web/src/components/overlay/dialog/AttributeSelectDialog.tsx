@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useState } from "react";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 
 type AttributeSelectDialogProps = {

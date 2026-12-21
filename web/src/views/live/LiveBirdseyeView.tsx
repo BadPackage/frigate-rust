@@ -15,7 +15,7 @@ import {
   isMobile,
   isSafari,
   useMobileOrientation,
-} from "react-device-detect";
+} from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import { FaCompress, FaExpand } from "react-icons/fa";
 import { IoMdArrowBack } from "react-icons/io";

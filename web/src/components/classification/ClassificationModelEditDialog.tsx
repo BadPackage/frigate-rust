@@ -34,7 +34,7 @@ import { ClassificationDatasetResponse } from "@/types/classification";
 import { getTranslatedLabel } from "@/utils/i18n";
 import { isAttributeLabel } from "@/utils/modelUtil";
 import { zodResolver } from "@hookform/resolvers/zod";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -298,7 +298,7 @@ export default function ClassificationModelEditDialog({
         if (isObjectModel) {
           const objectData = data as ObjectFormData;
 
-          await axios.put("/config/set", {
+          await apiClient.put("/config/set", {
             requires_restart: 0,
             update_topic: `config/classification/custom/${model.name}`,
             config_data: {
@@ -334,7 +334,7 @@ export default function ClassificationModelEditDialog({
             stateConfig.interval = null;
           }
 
-          await axios.put("/config/set", {
+          await apiClient.put("/config/set", {
             requires_restart: 0,
             update_topic: `config/classification/custom/${model.name}`,
             config_data: {
@@ -372,7 +372,7 @@ export default function ClassificationModelEditDialog({
           const renamePromises = Array.from(renameMap.entries()).map(
             async ([oldName, newName]) => {
               try {
-                await axios.put(
+                await apiClient.put(
                   `/classification/${model.name}/dataset/${oldName}/rename`,
                   {
                     new_category: newName,

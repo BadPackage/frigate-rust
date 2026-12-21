@@ -50,7 +50,7 @@ import {
   isMobile,
   isTablet,
   useMobileOrientation,
-} from "react-device-detect";
+} from "@/utils/device";
 import {
   FaCog,
   FaCompress,
@@ -100,7 +100,7 @@ import { useSessionPersistence } from "@/hooks/use-session-persistence";
 import { useUserPersistence } from "@/hooks/use-user-persistence";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { useIsAdmin } from "@/hooks/use-is-admin";
@@ -1121,13 +1121,13 @@ function FrigateCameraFeatures({
 
   const createEvent = useCallback(async () => {
     try {
-      const response = await axios.post(
-        `events/${camera.name}/on_demand/create`,
-        {
-          include_recording: true,
-          duration: null,
-        },
-      );
+      const response = await apiClient.post<{
+        success: boolean;
+        event_id: string;
+      }>(`events/${camera.name}/on_demand/create`, {
+        include_recording: true,
+        duration: null,
+      });
 
       if (response.data.success) {
         recordingEventIdRef.current = response.data.event_id;
@@ -1160,7 +1160,7 @@ function FrigateCameraFeatures({
     }
     try {
       if (recordingEventIdRef.current) {
-        axios.put(`events/${recordingEventIdRef.current}/end`, {
+        apiClient.put(`events/${recordingEventIdRef.current}/end`, {
           end_time: Math.ceil(Date.now() / 1000),
         });
         recordingEventIdRef.current = null;

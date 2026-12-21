@@ -1,8 +1,8 @@
 import { FaCircleCheck, FaCircleXmark } from "react-icons/fa6";
 import { useCallback, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Button, buttonVariants } from "../ui/button";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { LuFolderDown } from "react-icons/lu";
 import { HiTrash } from "react-icons/hi";
 import { ReviewSegment } from "@/types/review";
@@ -60,7 +60,7 @@ export default function ReviewActionGroup({
 
   const onToggleReviewed = useCallback(async () => {
     const ids = selectedReviews.map((review) => review.id);
-    await axios.post(`reviews/viewed`, {
+    await apiClient.post(`reviews/viewed`, {
       ids,
       reviewed: !allReviewed,
     });
@@ -70,7 +70,7 @@ export default function ReviewActionGroup({
 
   const onDelete = useCallback(() => {
     const ids = selectedReviews.map((review) => review.id);
-    axios
+    apiClient
       .post(`reviews/delete`, { ids })
       .then((resp) => {
         if (resp.status === 200) {

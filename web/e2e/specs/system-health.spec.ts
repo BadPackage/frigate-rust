@@ -1043,7 +1043,7 @@ test.describe("System — Health notices sources @medium", () => {
     await expect(
       frigateApp.page.getByRole("button", { name: "Run again" }),
     ).toBeVisible();
-    // axios leaves ":" unescaped in query strings
+    // the API client leaves ":" unescaped in query strings
     expect(requests.filter((u) => u.includes("paths=camera:")).length).toBe(3);
   });
 

@@ -17,7 +17,6 @@ import { AnimatedEventCard } from "@/components/card/AnimatedEventCard";
 import BirdseyeLivePlayer from "@/components/player/BirdseyeLivePlayer";
 import LivePlayer from "@/components/player/LivePlayer";
 import { Button } from "@/components/ui/button";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import {
   Tooltip,
   TooltipContent,
@@ -41,12 +40,7 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  isDesktop,
-  isMobile,
-  isMobileOnly,
-  isTablet,
-} from "react-device-detect";
+import { isDesktop, isMobile, isMobileOnly, isTablet } from "@/utils/device";
 import useSWR from "swr";
 import DraggableGridLayout from "./DraggableGridLayout";
 import { IoClose } from "react-icons/io5";
@@ -649,7 +643,7 @@ export default function LiveDashboardView({
             </header>
           )}
           {!fullscreen && showAlerts && events.length > 0 && (
-            <ScrollArea className="mx-1 mb-4 rounded-2xl border border-secondary-highlight bg-background_alt p-2 xl:hidden">
+            <div className="mx-1 mb-4 scrollbar-container overflow-x-auto rounded-2xl border border-secondary-highlight bg-background_alt p-2 xl:hidden">
               <TooltipProvider>
                 <div className="flex items-center gap-2 px-1">
                   {events.map((event) => {
@@ -664,8 +658,7 @@ export default function LiveDashboardView({
                   })}
                 </div>
               </TooltipProvider>
-              <ScrollBar orientation="horizontal" />
-            </ScrollArea>
+            </div>
           )}
         </div>
 

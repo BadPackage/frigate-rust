@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { FaCalendarAlt } from "react-icons/fa";
 import useSWR from "swr";
 import { Button } from "@/components/ui/button";

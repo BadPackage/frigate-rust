@@ -1,7 +1,7 @@
 import Heading from "@/components/ui/heading";
 import { FrigateConfig } from "@/types/frigateConfig";
 import useSWR from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import AutoUpdatingCameraImage from "@/components/camera/AutoUpdatingCameraImage";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,7 +22,7 @@ import { LuExternalLink } from "react-icons/lu";
 import { Trans, useTranslation } from "react-i18next";
 import { useDocDomain } from "@/hooks/use-doc-domain";
 import { cn } from "@/lib/utils";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 
 type MotionTunerViewProps = {
   selectedCamera: string;
@@ -116,7 +116,7 @@ export default function MotionTunerView({
   const saveToConfig = useCallback(async () => {
     setIsLoading(true);
 
-    axios
+    apiClient
       .put(
         `config/set?cameras.${selectedCamera}.motion.threshold=${motionSettings.threshold}&cameras.${selectedCamera}.motion.contour_area=${motionSettings.contour_area}&cameras.${selectedCamera}.motion.improve_contrast=${motionSettings.improve_contrast ? "True" : "False"}`,
         {

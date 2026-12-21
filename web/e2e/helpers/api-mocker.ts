@@ -100,8 +100,7 @@ export class ApiMocker {
       return route.fulfill({ json: { success: true } });
     });
 
-    // Profile endpoint (AuthProvider fetches /profile directly via axios,
-    // which resolves to /api/profile due to axios.defaults.baseURL)
+    // AuthProvider requests /profile relative to the API base.
     await this.page.route("**/profile", (route) =>
       route.fulfill({ json: profile }),
     );

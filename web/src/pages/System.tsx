@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import {
   LuActivity,
   LuHardDrive,

@@ -2,7 +2,7 @@ import { Button } from "@/components/ui/button";
 import { LuCircleAlert, LuMessageSquarePlus } from "react-icons/lu";
 import { useTranslation } from "react-i18next";
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
-import axios from "axios";
+import { apiBase, apiHeaders } from "@/api/client";
 import useSWR from "swr";
 import { ChatEventThumbnailsRow } from "@/components/chat/ChatEventThumbnailsRow";
 import { MessageBubble } from "@/components/chat/ChatMessage";
@@ -147,11 +147,10 @@ export default function ChatPage() {
       loadingRef.current = true;
       setIsLoading(true);
 
-      const baseURL = axios.defaults.baseURL ?? "";
-      const url = `${baseURL}chat/completion`;
+      const url = `${apiBase}chat/completion`;
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
-        ...(axios.defaults.headers.common as Record<string, string>),
+        ...apiHeaders,
       };
 
       const controller = new AbortController();

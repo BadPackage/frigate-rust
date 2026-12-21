@@ -17,9 +17,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useCallback, useState } from "react";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { Trans, useTranslation } from "react-i18next";
 import { LuExternalLink } from "react-icons/lu";
 import { Link } from "react-router-dom";
@@ -54,12 +54,8 @@ export default function CreateFaceWizardDialog({
     (file: File) => {
       const formData = new FormData();
       formData.append("file", file);
-      axios
-        .post(`faces/${name}/register`, formData, {
-          headers: {
-            "Content-Type": "multipart/form-data",
-          },
-        })
+      apiClient
+        .post(`faces/${name}/register`, formData)
         .then((resp) => {
           if (resp.status == 200) {
             setStep(2);

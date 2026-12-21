@@ -8,7 +8,7 @@ import { FrigateConfig } from "@/types/frigateConfig";
 import { RecordingStartingPoint } from "@/types/record";
 import { REVIEW_PADDING, ReviewSegment } from "@/types/review";
 import { getTranslatedLabel } from "@/utils/i18n";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LuArrowUpRight, LuCircleCheck } from "react-icons/lu";
@@ -78,7 +78,7 @@ export default function ActivityFeed({
         },
       },
     );
-    axios.post("reviews/viewed", { ids: [item.id] });
+    apiClient.post("reviews/viewed", { ids: [item.id] });
   };
 
   return (

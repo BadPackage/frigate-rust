@@ -1,5 +1,5 @@
-import get from "lodash/get";
-import isEqual from "lodash/isEqual";
+import { getPath } from "@/utils/configData";
+import { isEqual } from "@/utils/isEqual";
 import { isJsonObject } from "@/lib/utils";
 import type { JsonValue } from "@/types/configForm";
 
@@ -12,7 +12,7 @@ export const getOverrideAtPath = (
   }
 
   if (isJsonObject(overrides) || Array.isArray(overrides)) {
-    return get(overrides, path);
+    return getPath(overrides, path);
   }
 
   return path.length === 0 ? overrides : undefined;

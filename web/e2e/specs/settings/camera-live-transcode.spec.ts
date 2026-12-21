@@ -122,6 +122,22 @@ async function dragRow(page: Page, from: number, to: number) {
 test.describe("live stream order and transcoded streams @medium", () => {
   test.skip(({ frigateApp }) => frigateApp.isMobile, "desktop drag");
 
+  test("arrow keys reorder streams and keep the moved handle focused", async ({
+    frigateApp,
+  }) => {
+    const { page } = frigateApp;
+    await installRoutes(page);
+    await frigateApp.goto(SETTINGS_URL);
+    await expect.poll(() => streamNames(page)).toEqual(["Sub", "Main"]);
+    const handles = page.getByRole("button", { name: "Drag to reorder" });
+    await handles.first().press("ArrowDown");
+    await expect.poll(() => streamNames(page)).toEqual(["Main", "Sub"]);
+    await expect(handles.last()).toBeFocused();
+    await handles.last().press("ArrowUp");
+    await expect.poll(() => streamNames(page)).toEqual(["Sub", "Main"]);
+    await expect(handles.first()).toBeFocused();
+  });
+
   test("dragging a stream saves the new order", async ({ frigateApp }) => {
     const capture = await installRoutes(frigateApp.page);
     await frigateApp.goto(SETTINGS_URL);

@@ -4,7 +4,7 @@ import Wrapper from "@/components/Wrapper";
 import Sidebar from "@/components/navigation/Sidebar";
 import CommandMenu from "@/components/menu/CommandMenu";
 
-import { isDesktop, isIOS, isMobile } from "react-device-detect";
+import { isDesktop, isIOS, isMobile } from "@/utils/device";
 import Statusbar from "./components/Statusbar";
 import Bottombar from "./components/navigation/Bottombar";
 import { lazy, useContext, useEffect, useState } from "react";

@@ -29,7 +29,7 @@ import EventView from "@/views/events/EventView";
 import MotionSearchView from "@/views/motion-search/MotionSearchView";
 import { RecordingView } from "@/views/recording/RecordingView";
 import { useFrigateReviews } from "@/api/ws";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -148,8 +148,8 @@ export default function Events() {
   });
 
   useSearchEffect("id", (reviewId: string) => {
-    axios
-      .get(`review/${reviewId}`)
+    apiClient
+      .get<ReviewSegment>(`review/${reviewId}`)
       .then((resp) => {
         if (resp.status == 200 && resp.data) {
           const startTime = resp.data.start_time - REVIEW_PADDING;
@@ -328,10 +328,15 @@ export default function Events() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [severity]);
 
-  const reviewSegmentFetcher = useCallback((key: Array<string> | string) => {
-    const [path, params] = Array.isArray(key) ? key : [key, undefined];
-    return axios.get(path, { params }).then((res) => res.data);
-  }, []);
+  const reviewSegmentFetcher = useCallback(
+    (key: [string, Record<string, unknown>] | string) => {
+      const [path, params] = Array.isArray(key) ? key : [key, undefined];
+      return apiClient
+        .get<ReviewSegment[]>(path, { params })
+        .then((res) => res.data);
+    },
+    [],
+  );
 
   const getKey = useCallback(() => {
     if (!timezone) {
@@ -542,7 +547,7 @@ export default function Events() {
         [];
 
       if (reviewList.length > 0) {
-        await axios.post(`reviews/viewed`, {
+        await apiClient.post(`reviews/viewed`, {
           ids: reviewList,
           reviewed: true,
         });
@@ -558,7 +563,7 @@ export default function Events() {
 
   const markItemAsReviewed = useCallback(
     async (review: ReviewSegment) => {
-      const resp = await axios.post(`reviews/viewed`, {
+      const resp = await apiClient.post(`reviews/viewed`, {
         ids: [review.id],
         reviewed: true,
       });

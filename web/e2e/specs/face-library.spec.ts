@@ -403,7 +403,7 @@ test.describe("FaceSelectionDialog @high", () => {
     // Root cause: when the user clicks a FaceSelectionDialog menu item,
     // the modal DropdownMenu enters its exit animation (Radix's Presence
     // keeps it in the DOM with data-state="closed" until animationend).
-    // While that is in flight the classify axios resolves, SWR removes
+    // While that is in flight the classify request resolves, SWR removes
     // the image from /api/faces, the parent's map no longer renders the
     // grouped card, and React unmounts the subtree — including the still-
     // animating DropdownMenu's Presence container. DismissableLayer's

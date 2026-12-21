@@ -4,7 +4,7 @@ import {
   FrigateConfig,
   GroupStreamingSettings,
 } from "@/types/frigateConfig";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import useSWR from "swr";
 import { MdHome } from "react-icons/md";
 import { Button, buttonVariants } from "../ui/button";
@@ -48,7 +48,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { HiOutlineDotsVertical, HiTrash } from "react-icons/hi";
 import IconWrapper from "../ui/icon-wrapper";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -364,7 +364,7 @@ function NewGroupDialog({
 
   const onDeleteGroup = useCallback(
     async (name: string) => {
-      await axios
+      await apiClient
         .put(`config/set?camera_groups.${name}`, { requires_restart: 0 })
         .then((res) => {
           if (res.status === 200) {
@@ -818,7 +818,7 @@ export function CameraGroupEdit({
         .map((cam) => `&camera_groups.${values.name}.cameras=${cam}`)
         .join("");
 
-      axios
+      apiClient
         .put(
           `config/set?${renamingQuery}${orderQuery}&${iconQuery}${cameraQueries}`,
           {

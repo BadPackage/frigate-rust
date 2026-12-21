@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
-import { isDesktop } from "react-device-detect";
-import axios from "axios";
+import { isDesktop } from "@/utils/device";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
@@ -192,7 +192,7 @@ export default function MultiExportDialog({
 
     setIsExporting(true);
     try {
-      const response = await axios.post<BatchExportResponse>(
+      const response = await apiClient.post<BatchExportResponse>(
         "exports/batch",
         payload,
       );

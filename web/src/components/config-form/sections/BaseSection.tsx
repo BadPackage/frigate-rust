@@ -1,6 +1,7 @@
 // Base Section Component for config form sections
 // Used as a foundation for reusable section components
 
+import { getPath, removePath } from "@/utils/configData";
 import {
   useMemo,
   useCallback,
@@ -10,7 +11,7 @@ import {
   useContext,
 } from "react";
 import useSWR, { mutate as swrMutate } from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import sectionRenderers, {
@@ -35,10 +36,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { LuChevronDown, LuChevronRight } from "react-icons/lu";
 import Heading from "@/components/ui/heading";
-import get from "lodash/get";
-import cloneDeep from "lodash/cloneDeep";
-import omit from "lodash/omit";
-import isEqual from "lodash/isEqual";
+import { isEqual } from "@/utils/isEqual";
 import {
   Collapsible,
   CollapsibleContent,
@@ -385,7 +383,7 @@ export function ConfigSection({
         sectionPath,
       );
       if (profileName) {
-        const profileOverrides = get(
+        const profileOverrides = getPath(
           config.cameras?.[cameraName],
           `profiles.${profileName}.${sectionPath}`,
         );
@@ -400,7 +398,7 @@ export function ConfigSection({
       return baseValue;
     }
 
-    return get(config, sectionPath);
+    return getPath(config, sectionPath);
   }, [config, cameraName, sectionPath, effectiveLevel, profileName]);
 
   const rawFormData = useMemo<ConfigSectionData>(() => {
@@ -463,7 +461,7 @@ export function ConfigSection({
 
   const baselineSnapshot = useMemo(() => {
     if (!pendingData) {
-      const snapshot = cloneDeep(formData as ConfigSectionData);
+      const snapshot = structuredClone(formData as ConfigSectionData);
       baselineByKeyRef.current[pendingDataKey] = snapshot;
       return snapshot;
     }
@@ -473,7 +471,7 @@ export function ConfigSection({
       return cached;
     }
 
-    const snapshot = cloneDeep(formData as ConfigSectionData);
+    const snapshot = structuredClone(formData as ConfigSectionData);
     baselineByKeyRef.current[pendingDataKey] = snapshot;
     return snapshot;
   }, [formData, pendingData, pendingDataKey]);
@@ -507,7 +505,9 @@ export function ConfigSection({
   // deleting an absent key fails. Non-default values must come from the YAML.
   const globalDiffersFromDefaults = useMemo(() => {
     if (!modifiedSchema) return true;
-    const current = omit(compareBaseData, sectionConfig.runtimeFields ?? []);
+    const current = structuredClone(compareBaseData);
+    for (const field of sectionConfig.runtimeFields ?? [])
+      removePath(current, field);
     const defaults = applySchemaDefaults(modifiedSchema, objectShape(current));
     return buildOverrides(current, undefined, defaults) !== undefined;
   }, [compareBaseData, modifiedSchema, sectionConfig.runtimeFields]);
@@ -649,7 +649,7 @@ export function ConfigSection({
   const orderedMapsKeyOrder = useMemo(
     () =>
       (orderedMaps ?? []).map((path) => {
-        const value = get(currentFormData, path);
+        const value = getPath(currentFormData, path);
         return value && typeof value === "object" ? Object.keys(value) : [];
       }),
     [currentFormData, orderedMaps],
@@ -763,13 +763,16 @@ export function ConfigSection({
           : requiresRestartForOverrides(sanitizedOverrides);
 
       const configData = buildConfigDataForPath(basePath, sanitizedOverrides);
-      const response = await axios.put("config/set", {
-        requires_restart: needsRestart ? 1 : 0,
-        update_topic: updateTopic,
-        config_data: configData,
-        ...(replacePaths.length > 0 ? { replace_paths: replacePaths } : {}),
-        ...(skipSave ? { skip_save: true } : {}),
-      });
+      const response = await apiClient.put<{ restream_synced?: boolean }>(
+        "config/set",
+        {
+          requires_restart: needsRestart ? 1 : 0,
+          update_topic: updateTopic,
+          config_data: configData,
+          ...(replacePaths.length > 0 ? { replace_paths: replacePaths } : {}),
+          ...(skipSave ? { skip_save: true } : {}),
+        },
+      );
 
       if (skipSave) {
         toast.success(
@@ -821,7 +824,7 @@ export function ConfigSection({
       setPendingData(null);
       onSave?.();
     } catch (error) {
-      if (axios.isAxiosError(error) && error.response?.data) {
+      if (apiClient.isApiError(error) && error.response?.data) {
         const responseData = error.response.data;
         if (responseData.detail && Array.isArray(responseData.detail)) {
           const validationMessages = responseData.detail
@@ -894,7 +897,7 @@ export function ConfigSection({
 
       const configData = buildConfigDataForPath(basePath, "");
 
-      await axios.put("config/set", {
+      await apiClient.put("config/set", {
         requires_restart: requiresRestart ? 1 : 0,
         update_topic: updateTopic,
         config_data: configData,

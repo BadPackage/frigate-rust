@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
-import { isMacOs } from "react-device-detect";
+import { isMacOs } from "@/utils/device";
 import type { IconType } from "react-icons";
 import { FaVideo } from "react-icons/fa";
 import { LuFilm } from "react-icons/lu";

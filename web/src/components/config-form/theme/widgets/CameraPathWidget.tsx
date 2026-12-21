@@ -1,7 +1,7 @@
+import { getPath } from "@/utils/configData";
 import type { WidgetProps } from "@rjsf/utils";
 import useSWR from "swr";
-import get from "lodash/get";
-import isEqual from "lodash/isEqual";
+import { isEqual } from "@/utils/isEqual";
 import { useMemo, useState, type FocusEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { LuEye, LuEyeOff } from "react-icons/lu";
@@ -74,7 +74,7 @@ export function CameraPathWidget(props: WidgetProps) {
   const roles =
     inputIndex === undefined
       ? undefined
-      : get(formContext?.formData, ["inputs", inputIndex, "roles"]);
+      : getPath(formContext?.formData, ["inputs", inputIndex, "roles"]);
 
   // Match by masked value with roles breaking a tie, as the backend restores
   // on save, so deleting or reordering inputs never reveals another input's path

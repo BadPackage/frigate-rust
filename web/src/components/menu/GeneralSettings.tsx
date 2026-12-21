@@ -42,7 +42,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import {
   Drawer,
   DrawerContent,
@@ -68,7 +68,7 @@ import { useLanguage } from "@/context/language-provider";
 import { useIsAdmin } from "@/hooks/use-is-admin";
 import SetPasswordDialog from "../overlay/SetPasswordDialog";
 import { toast } from "sonner";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { FrigateConfig } from "@/types/frigateConfig";
 import type { ProfilesApiResponse } from "@/types/profile";
 import { getProfileColor } from "@/utils/profileColors";
@@ -138,7 +138,9 @@ export default function GeneralSettings({
 
   const handleActivateProfile = async (profileName: string | null) => {
     try {
-      await axios.put("camera/*/set/profile", { value: profileName ?? "none" });
+      await apiClient.put("camera/*/set/profile", {
+        value: profileName ?? "none",
+      });
       await updateProfiles();
       toast.success(
         profileName
@@ -179,7 +181,7 @@ export default function GeneralSettings({
   const handlePasswordSave = async (password: string, oldPassword?: string) => {
     if (!profile?.username || profile.username === "anonymous") return;
     setIsPasswordLoading(true);
-    axios
+    apiClient
       .put(`users/${profile.username}/password`, {
         password,
         old_password: oldPassword,

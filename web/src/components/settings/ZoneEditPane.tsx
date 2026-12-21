@@ -23,7 +23,7 @@ import { Switch } from "../ui/switch";
 import { Label } from "../ui/label";
 import PolygonEditControls from "./PolygonEditControls";
 import { FaCheckCircle } from "react-icons/fa";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { flattenPoints, interpolatePoints } from "@/utils/canvasUtil";
 import ActivityIndicator from "../indicators/activity-indicator";
@@ -467,7 +467,7 @@ export default function ZoneEditPane({
         ? undefined
         : `config/cameras/${polygon.camera}/zones`;
 
-      axios
+      apiClient
         .put("config/set", {
           config_data: { cameras: { [polygon.camera]: cameraData } },
           requires_restart: needsRestart ? 1 : 0,

@@ -7,7 +7,7 @@ import {
   THREAT_LEVEL_LABELS,
 } from "@/types/review";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import { MdAutoAwesome } from "react-icons/md";
 

@@ -6,7 +6,7 @@ import {
 import { baseUrl } from "../../api/baseUrl";
 import { cn } from "@/lib/utils";
 import { TooltipPortal } from "@radix-ui/react-tooltip";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { VscAccount } from "react-icons/vsc";
 import {
   DropdownMenu,
@@ -26,7 +26,7 @@ import { LuLogOut, LuSquarePen } from "react-icons/lu";
 import useSWR from "swr";
 
 import { useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import SetPasswordDialog from "../overlay/SetPasswordDialog";
 import { useTranslation } from "react-i18next";
@@ -53,7 +53,7 @@ export default function AccountSettings({ className }: AccountSettingsProps) {
   const handlePasswordSave = async (password: string, oldPassword?: string) => {
     if (!profile?.username || profile.username === "anonymous") return;
     setIsPasswordLoading(true);
-    axios
+    apiClient
       .put(`users/${profile.username}/password`, {
         password,
         old_password: oldPassword,

@@ -16,7 +16,7 @@ import { useApiHost } from "@/api";
 import { resolveCameraName } from "@/hooks/use-camera-friendly-name";
 import { isReplayCamera } from "@/utils/cameraUtil";
 import Heading from "@/components/ui/heading";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { cn } from "@/lib/utils";
 
 export type CameraAreaConfig = {

@@ -7,13 +7,13 @@ import { FrigateConfig } from "@/types/frigateConfig";
 import { REVIEW_PADDING, ReviewSegment } from "@/types/review";
 import { useNavigate } from "react-router-dom";
 import { RecordingStartingPoint } from "@/types/record";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { isCurrentHour } from "@/utils/dateUtil";
 import { useCameraPreviews } from "@/hooks/use-camera-previews";
 import { baseUrl } from "@/api/baseUrl";
 import { VideoPreview } from "../preview/ScrubbablePreview";
 import { useApiHost } from "@/api";
-import { isSafari } from "react-device-detect";
+import { isSafari } from "@/utils/device";
 import { useUserPersistence } from "@/hooks/use-user-persistence";
 import { Skeleton } from "../ui/skeleton";
 import { Button } from "../ui/button";
@@ -115,7 +115,7 @@ export function AnimatedEventCard({
         } as RecordingStartingPoint,
       },
     });
-    axios.post(`reviews/viewed`, { ids: [event.id] });
+    apiClient.post(`reviews/viewed`, { ids: [event.id] });
   }, [navigate, selectedGroup, event]);
 
   const [alertVideos, _, alertVideosLoaded] = useUserPersistence(
@@ -165,7 +165,7 @@ export function AnimatedEventCard({
                 size="xs"
                 aria-label={t("markAsReviewed")}
                 onClick={async () => {
-                  await axios.post(`reviews/viewed`, { ids: [event.id] });
+                  await apiClient.post(`reviews/viewed`, { ids: [event.id] });
                   updateEvents();
                 }}
               >

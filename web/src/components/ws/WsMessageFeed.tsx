@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Drawer, DrawerContent, DrawerTrigger } from "@/components/ui/drawer";
 import FilterSwitch from "@/components/filter/FilterSwitch";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { isReplayCamera } from "@/utils/cameraUtil";
 
 type TopicCategory =

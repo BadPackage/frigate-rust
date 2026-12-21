@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { isEqual } from "lodash";
+import { isEqual } from "@/utils/isEqual";
 
 export default function useDeepMemo<T>(value: T) {
   const ref = useRef<T | undefined>(undefined);

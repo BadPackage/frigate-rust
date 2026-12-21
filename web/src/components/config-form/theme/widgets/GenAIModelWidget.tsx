@@ -4,7 +4,7 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import type { WidgetProps } from "@rjsf/utils";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Check, ChevronsUpDown, Plus, RefreshCw } from "lucide-react";
 import { LuCheck } from "react-icons/lu";
 import { cn } from "@/lib/utils";
@@ -180,7 +180,7 @@ export function GenAIModelWidget(props: WidgetProps) {
     setProbeStatus("probing");
     setProbeError(null);
     try {
-      const res = await axios.post<ProbeResponse>("genai/probe", {
+      const res = await apiClient.post<ProbeResponse>("genai/probe", {
         provider: formProvider,
         name: providerKey,
         api_key:

@@ -1,6 +1,6 @@
+import { getPath } from "@/utils/configData";
 import type { FieldPathList, FieldProps } from "@rjsf/utils";
 import { useCallback, useMemo } from "react";
-import get from "lodash/get";
 import { useTranslation } from "react-i18next";
 import { LuPlus, LuTrash2 } from "react-icons/lu";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -70,7 +70,7 @@ export function LiveTranscodeField(props: FieldProps) {
     [streams, go2rtcStreams],
   );
 
-  const savedSource = get(formContext?.baselineFormData, [
+  const savedSource = getPath(formContext?.baselineFormData, [
     ...fieldPath,
     "source",
   ]) as string | null | undefined;

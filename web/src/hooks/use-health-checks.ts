@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import useSWR, { useSWRConfig } from "swr";
 import type { TestResult } from "@/types/cameraWizard";
 import type { FrigateConfig } from "@/types/frigateConfig";
@@ -69,7 +69,7 @@ async function probeCamera(
   inputs: number,
 ): Promise<CameraStreamCheck> {
   try {
-    const response = await axios.get("ffprobe", {
+    const response = await apiClient.get("ffprobe", {
       params: { paths: `camera:${name}`, detailed: true },
       timeout: TIMEOUT_BASE_MS + TIMEOUT_PER_INPUT_MS * Math.max(inputs, 1),
     });
@@ -78,14 +78,14 @@ async function probeCamera(
       : [];
     return { streams: entries.map(ffprobeToTestResult) };
   } catch (error) {
-    const axiosError = error as {
+    const apiError = error as {
       response?: { data?: { message?: string } };
       message?: string;
     };
     return {
       error:
-        axiosError.response?.data?.message ||
-        axiosError.message ||
+        apiError.response?.data?.message ||
+        apiError.message ||
         "Connection failed",
       streams: [],
     };
@@ -163,7 +163,7 @@ export function useHealthChecks() {
 
     update((s) => ({ ...s, hardware: { ...s.hardware, rechecking: true } }));
     try {
-      await axios.get("hardware/probe", { params: { refresh: true } });
+      await apiClient.get("hardware/probe", { params: { refresh: true } });
       await Promise.all([mutate("hardware/probe"), mutate("hardware/hwaccel")]);
       update((s) => ({
         ...s,

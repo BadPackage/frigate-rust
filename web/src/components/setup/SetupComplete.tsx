@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { FaCircleCheck } from "react-icons/fa6";
 import { dismissSetup } from "@/utils/setupWizard";
 
@@ -98,7 +98,7 @@ export default function SetupComplete({
 
       setRestarting(true);
 
-      await axios.post("restart");
+      await apiClient.post("restart");
 
       let retries = 0;
       const maxRetries = 60; // 2 minutes max
@@ -112,7 +112,7 @@ export default function SetupComplete({
           return;
         }
         try {
-          const resp = await axios.get("version", { timeout: 2000 });
+          const resp = await apiClient.get("version", { timeout: 2000 });
           if (resp.status === 200) {
             if (pollRef.current) {
               clearInterval(pollRef.current);

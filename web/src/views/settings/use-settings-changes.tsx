@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, useEffect } from "react";
 import useSWR, { mutate } from "swr";
 import { useTranslation } from "react-i18next";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { RJSFSchema } from "@rjsf/utils";
@@ -233,7 +233,7 @@ export function useSettingsChanges(
               payload.basePath,
               payload.sanitizedOverrides,
             );
-            await axios.put("config/set", {
+            await apiClient.put("config/set", {
               requires_restart: payload.needsRestart ? 1 : 0,
               update_topic: payload.updateTopic,
               config_data: configData,

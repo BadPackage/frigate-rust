@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
 import { normalizeStreams, previewStreams, saveStreams } from "./restreams";
-import isEqual from "lodash/isEqual";
+import { isEqual } from "@/utils/isEqual";
 import { toast } from "sonner";
 import {
   LuChevronDown,

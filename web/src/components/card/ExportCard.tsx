@@ -2,7 +2,7 @@ import ActivityIndicator from "../indicators/activity-indicator";
 import { Button } from "../ui/button";
 import { Progress } from "../ui/progress";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { FiMoreVertical } from "react-icons/fi";
 import { Skeleton } from "../ui/skeleton";
 import {
@@ -33,7 +33,7 @@ import { FaFolder, FaVideo } from "react-icons/fa";
 import { HiSquare2Stack } from "react-icons/hi2";
 import { useCameraFriendlyName } from "@/hooks/use-camera-friendly-name";
 import useContextMenu from "@/hooks/use-contextmenu";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 
@@ -209,7 +209,7 @@ export function ExportCard({
   const handleDebugReplay = useCallback(() => {
     setIsStartingReplay(true);
 
-    axios
+    apiClient
       .post("debug_replay/start_from_export", {
         export_id: exportedRecording.id,
       })

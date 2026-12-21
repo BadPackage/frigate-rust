@@ -59,7 +59,7 @@ import { Event } from "@/types/event";
 import { FaceLibraryData } from "@/types/face";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { TooltipPortal } from "@radix-ui/react-tooltip";
-import axios from "axios";
+import apiClient from "@/api/client";
 import {
   MutableRefObject,
   useCallback,
@@ -68,7 +68,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isDesktop, isMobileOnly } from "react-device-detect";
+import { isDesktop, isMobileOnly } from "@/utils/device";
 import { Trans, useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import useSWR from "swr";
@@ -126,12 +126,8 @@ export default function FaceLibrary() {
     (file: File) => {
       const formData = new FormData();
       formData.append("file", file);
-      axios
-        .post(`faces/${pageToggle}/register`, formData, {
-          headers: {
-            "Content-Type": "multipart/form-data",
-          },
-        })
+      apiClient
+        .post(`faces/${pageToggle}/register`, formData)
         .then((resp) => {
           if (resp.status == 200) {
             setUpload(false);
@@ -194,7 +190,7 @@ export default function FaceLibrary() {
 
   const onDelete = useCallback(
     (name: string, ids: string[], isName: boolean = false) => {
-      axios
+      apiClient
         .post(`/faces/${name}/delete`, { ids })
         .then((resp) => {
           setSelectedFaces([]);
@@ -244,7 +240,7 @@ export default function FaceLibrary() {
 
   const onRename = useCallback(
     (oldName: string, newName: string) => {
-      axios
+      apiClient
         .put(`/faces/${oldName}/rename`, { new_name: newName })
         .then((resp) => {
           if (resp.status === 200) {
@@ -270,7 +266,7 @@ export default function FaceLibrary() {
 
   const onReclassify = useCallback(
     (image: string, newName: string) => {
-      axios
+      apiClient
         .post(`/faces/${pageToggle}/reclassify`, {
           id: image,
           new_name: newName,
@@ -301,10 +297,10 @@ export default function FaceLibrary() {
       const faceCount = selectedFaces.length;
       const request =
         pageToggle == "train"
-          ? axios.post(`/faces/train/${trainName}/classify`, {
+          ? apiClient.post(`/faces/train/${trainName}/classify`, {
               training_files: selectedFaces,
             })
-          : axios.post(`/faces/${pageToggle}/reclassify`, {
+          : apiClient.post(`/faces/${pageToggle}/reclassify`, {
               ids: selectedFaces,
               new_name: trainName,
             });
@@ -1075,7 +1071,7 @@ function FaceAttemptGroup({
 
   const onTrainAttempt = useCallback(
     (data: ClassificationItemData, trainName: string) => {
-      axios
+      apiClient
         .post(`/faces/train/${trainName}/classify`, {
           training_file: data.filename,
         })
@@ -1103,8 +1099,13 @@ function FaceAttemptGroup({
 
   const onReprocess = useCallback(
     (data: ClassificationItemData) => {
-      axios
-        .post(`/faces/reprocess`, { training_file: data.filename })
+      apiClient
+        .post<{
+          success: boolean;
+          face_name: string;
+          score: number;
+          message?: string;
+        }>(`/faces/reprocess`, { training_file: data.filename })
         .then((resp) => {
           if (resp.status == 200 && resp.data?.success) {
             const { face_name, score } = resp.data;

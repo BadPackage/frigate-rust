@@ -1,7 +1,7 @@
 import { useMemo, useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR, { mutate } from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { PROFILE_ELIGIBLE_SECTIONS } from "@/utils/configUtil";
 import type { ProfileState, ProfilesApiResponse } from "@/types/profile";
@@ -60,7 +60,7 @@ export function useSettingsProfiles(
     if (!selectedCamera || !section || !PROFILE_ELIGIBLE_SECTIONS.has(section))
       return;
     try {
-      await axios.put("config/set", {
+      await apiClient.put("config/set", {
         requires_restart: 0,
         config_data: {
           cameras: {

@@ -19,11 +19,11 @@ import { LuCopy, LuPencil } from "react-icons/lu";
 import { FaDrawPolygon, FaObjectGroup } from "react-icons/fa";
 import { BsPersonBoundingBox } from "react-icons/bs";
 import { HiOutlineDotsVertical, HiTrash } from "react-icons/hi";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { toRGBColorString } from "@/utils/canvasUtil";
 import { Polygon, PolygonType } from "@/types/canvas";
 import { useCallback, useContext, useMemo, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import useSWR from "swr";
 import { FrigateConfig } from "@/types/frigateConfig";
@@ -207,7 +207,7 @@ export default function PolygonItem({
         },
       };
 
-      await axios
+      await apiClient
         .put("config/set", {
           config_data: configUpdate,
           requires_restart: needsRestart ? 1 : 0,

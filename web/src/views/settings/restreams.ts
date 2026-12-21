@@ -1,5 +1,5 @@
-import axios from "axios";
-import isEqual from "lodash/isEqual";
+import apiClient from "@/api/client";
+import { isEqual } from "@/utils/isEqual";
 import type { SaveAllPreviewItem } from "@/components/overlay/detail/SaveAllPreviewPopover";
 import { maskCredentials } from "@/utils/credentialMask";
 
@@ -50,7 +50,7 @@ export async function saveStreams(liveStreams: Streams, names: string[]) {
     streamsPayload[deleted] = "";
   }
 
-  await axios.put("config/set", {
+  await apiClient.put("config/set", {
     requires_restart: 0,
     config_data: { restream: { streams: streamsPayload } },
   });
@@ -59,14 +59,14 @@ export async function saveStreams(liveStreams: Streams, names: string[]) {
   for (const [streamName, urls] of Object.entries(liveStreams)) {
     if (urls[0]) {
       restreamUpdates.push(
-        axios.put(
+        apiClient.put(
           `restream/streams/${streamName}?src=${encodeURIComponent(urls[0])}`,
         ),
       );
     }
   }
   for (const deleted of deletedStreamNames) {
-    restreamUpdates.push(axios.delete(`restream/streams/${deleted}`));
+    restreamUpdates.push(apiClient.delete(`restream/streams/${deleted}`));
   }
   await Promise.allSettled(restreamUpdates);
 }

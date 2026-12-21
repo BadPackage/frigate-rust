@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Button, buttonVariants } from "../ui/button";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { HiTrash } from "react-icons/hi";
 import { LuFolderPlus, LuFolderX } from "react-icons/lu";
 import { Export, ExportCase } from "@/types/export";
@@ -100,7 +100,7 @@ export default function ExportActionGroup({
 
     const request = deleting
       ? deleteExports(ids)
-      : axios
+      : apiClient
           .post("exports/reassign", { ids, export_case_id: null })
           .then(() => {
             mutate();
@@ -165,7 +165,7 @@ export default function ExportActionGroup({
     async (caseId: string) => {
       const ids = selectedExports.map((e) => e.id);
       try {
-        await axios.post("exports/reassign", {
+        await apiClient.post("exports/reassign", {
           ids,
           export_case_id: caseId,
         });
@@ -195,11 +195,14 @@ export default function ExportActionGroup({
     async (name: string, description: string) => {
       const ids = selectedExports.map((e) => e.id);
       try {
-        const createResp = await axios.post("cases", { name, description });
+        const createResp = await apiClient.post<{ id: string }>("cases", {
+          name,
+          description,
+        });
         const newCaseId: string | undefined = createResp.data?.id;
 
         if (newCaseId) {
-          await axios.post("exports/reassign", {
+          await apiClient.post("exports/reassign", {
             ids,
             export_case_id: newCaseId,
           });

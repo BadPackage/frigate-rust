@@ -4,10 +4,9 @@ import {
   useEffect,
   useState,
   useCallback,
-  useRef,
 } from "react";
 import { createPortal } from "react-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { IoMdArrowRoundBack } from "react-icons/io";
 import { cn } from "@/lib/utils";
 import { isPWA } from "@/utils/isPWA";
@@ -113,25 +112,7 @@ export function MobilePageContent({
   if (!context)
     throw new Error("MobilePageContent must be used within MobilePage");
 
-  const [isVisible, setIsVisible] = useState(context.open);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (context.open) {
-      setIsVisible(true);
-    }
-  }, [context.open]);
-
-  const handleAnimationComplete = () => {
-    if (context.open) {
-      // After opening animation completes, ensure scroller is at the top
-      if (scrollerRef?.current) {
-        scrollerRef.current.scrollTop = 0;
-      }
-    } else {
-      setIsVisible(false);
-    }
-  };
+  const isVisible = useAnimatedPresence(context.open, 300);
 
   useEffect(() => {
     if (context.open && scrollerRef?.current) {
@@ -139,28 +120,31 @@ export function MobilePageContent({
     }
   }, [context.open, scrollerRef]);
 
+  if (!isVisible) return null;
   return (
-    <AnimatePresence>
-      {isVisible && (
-        <motion.div
-          ref={containerRef}
-          className={cn(
-            "fixed inset-0 z-50 bg-background",
-            isPWA
-              ? "mb-[calc(3rem+env(safe-area-inset-bottom))] md:mb-[calc(4rem+env(safe-area-inset-bottom))]"
-              : "mb-12 md:mb-16",
-            className,
-          )}
-          initial={{ x: "100%" }}
-          animate={{ x: context.open ? 0 : "100%" }}
-          exit={{ x: "100%" }}
-          transition={{ type: "spring", damping: 25, stiffness: 200 }}
-          onAnimationComplete={handleAnimationComplete}
-        >
-          {children}
-        </motion.div>
+    <div
+      inert={!context.open}
+      className={cn(
+        "fixed inset-0 z-50 bg-background duration-300 fill-mode-forwards",
+        context.open
+          ? "animate-in slide-in-from-right"
+          : "animate-out slide-out-to-right",
+        isPWA
+          ? "mb-[calc(3rem+env(safe-area-inset-bottom))] md:mb-[calc(4rem+env(safe-area-inset-bottom))]"
+          : "mb-12 md:mb-16",
+        className,
       )}
-    </AnimatePresence>
+      onAnimationEnd={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          context.open &&
+          scrollerRef?.current
+        )
+          scrollerRef.current.scrollTop = 0;
+      }}
+    >
+      {children}
+    </div>
   );
 }
 
