@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useApiHost } from "@/api";
 import { isCurrentOrPreviousHour } from "@/utils/dateUtil";
 import {
@@ -14,7 +20,6 @@ import { isIOS, isMobile, isSafari } from "react-device-detect";
 import Chip from "@/components/indicators/Chip";
 import { useFormattedTimestamp, use24HourTime } from "@/hooks/use-date-utils";
 import useImageLoaded from "@/hooks/use-image-loaded";
-import { useSwipeable } from "react-swipeable";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import ImageLoadingIndicator from "../indicators/ImageLoadingIndicator";
 import useContextMenu from "@/hooks/use-contextmenu";
@@ -71,14 +76,21 @@ export default function PreviewThumbnailPlayer({
     }
   }, [review, setReviewed]);
 
-  const swipeHandlers = useSwipeable({
-    onSwipedLeft: () => {
-      setPlayback(false);
-      handleSetReviewed();
-    },
-    onSwipedRight: () => setPlayback(true),
-    preventScrollOnSwipe: true,
-  });
+  const swipeStart = useRef<React.Touch | null>(null);
+  const handleTouchEnd = (event: React.TouchEvent) => {
+    const start = swipeStart.current;
+    swipeStart.current = null;
+    if (!start) return;
+    const end = event.changedTouches[0];
+    const dx = end.clientX - start.clientX;
+    if (
+      Math.abs(dx) < 10 ||
+      Math.abs(dx) <= Math.abs(end.clientY - start.clientY)
+    )
+      return;
+    setPlayback(dx > 0);
+    if (dx < 0) handleSetReviewed();
+  };
 
   useContextMenu(imgRef, () => {
     onClick(review, true, false);
@@ -192,7 +204,7 @@ export default function PreviewThumbnailPlayer({
 
   return (
     <div
-      className="relative size-full cursor-pointer"
+      className="relative size-full cursor-pointer touch-pan-y touch-pinch-zoom"
       onMouseOver={isMobile ? undefined : () => setIsHovered(true)}
       onMouseLeave={isMobile ? undefined : () => setIsHovered(false)}
       onClick={handleOnClick}
@@ -201,7 +213,14 @@ export default function PreviewThumbnailPlayer({
           window.open(`${baseUrl}review?id=${review.id}`, "_blank")?.focus();
         }
       }}
-      {...swipeHandlers}
+      onTouchStart={(event) => {
+        swipeStart.current =
+          event.touches.length === 1 ? event.touches[0] : null;
+      }}
+      onTouchCancel={() => {
+        swipeStart.current = null;
+      }}
+      onTouchEnd={handleTouchEnd}
     >
       {playingBack && (
         <div className="absolute inset-0 animate-in fade-in">

@@ -10,7 +10,7 @@ import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { LuArrowDown, LuCopy, LuDownload, LuSearch } from "react-icons/lu";
 import axios from "axios";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { toast } from "sonner";
 import { VList, type VListHandle } from "virtua";
 import { Button } from "@/components/ui/button";

@@ -223,7 +223,8 @@ FROM --platform=$BUILDPLATFORM node:26 AS web-build
 
 WORKDIR /work
 COPY web/package.json web/package-lock.json ./
-RUN npm install
+COPY web/scripts/patch-compose-refs.mjs ./scripts/
+RUN npm ci
 
 COPY web/ ./
 RUN npm run build

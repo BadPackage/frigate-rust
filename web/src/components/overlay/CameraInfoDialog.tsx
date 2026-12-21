@@ -10,7 +10,7 @@ import ActivityIndicator from "../indicators/activity-indicator";
 import KeyframeAnalysisSection from "./KeyframeAnalysisSection";
 import { Ffprobe, KeyframeAnalysis } from "@/types/stats";
 import { Button } from "../ui/button";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { CameraConfig } from "@/types/frigateConfig";
 import { useEffect, useState } from "react";
 import axios from "axios";
@@ -68,12 +68,16 @@ export default function CameraInfoDialog({
   }, []);
 
   const onCopyFfprobe = async () => {
-    copy(
+    const copied = await copy(
       JSON.stringify({
         ffprobe: ffprobeInfo,
         keyframe_analysis: keyframeInfo,
       }),
     );
+    if (!copied) {
+      toast.error(t("error.copyFailed", { ns: "common" }));
+      return;
+    }
     toast.success(t("cameras.toast.success.copyToClipboard"));
   };
 

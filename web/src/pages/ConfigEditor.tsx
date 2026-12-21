@@ -7,7 +7,7 @@ import Heading from "@/components/ui/heading";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { Button } from "@/components/ui/button";
 import axios, { AxiosError } from "axios";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { useTheme } from "@/context/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
@@ -95,7 +95,11 @@ function ConfigEditor() {
       return;
     }
 
-    copy(editorRef.current.getValue());
+    const copied = await copy(editorRef.current.getValue());
+    if (!copied) {
+      toast.error(t("error.copyFailed", { ns: "common" }));
+      return;
+    }
     toast.success(t("toast.success.copyToClipboard"), {
       position: "top-center",
     });

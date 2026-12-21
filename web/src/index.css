@@ -8,10 +8,6 @@
 @import "../themes/theme-nord.css";
 @import "../themes/theme-red.css";
 
-@plugin "tailwind-scrollbar" {
-  nocompatible: true;
-}
-
 /* Severity colors are built dynamically, so make sure their outline and
    shadow utilities are always generated. */
 @source inline(
@@ -348,7 +344,24 @@
 }
 
 @utility scrollbar-container {
-  @apply scrollbar-thin scrollbar-thumb-border scrollbar-track-background_alt scrollbar-thumb-rounded-full scrollbar-track-rounded-full;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) var(--color-background_alt);
+
+  &::-webkit-scrollbar {
+    display: block;
+    width: 8px;
+    height: 8px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: var(--color-border);
+    border-radius: 9999px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: var(--color-background_alt);
+    border-radius: 9999px;
+  }
 }
 
 /* Keep capitalization off for languages where it does not apply. */

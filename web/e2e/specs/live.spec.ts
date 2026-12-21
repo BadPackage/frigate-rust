@@ -103,14 +103,47 @@ test.describe("Live Single Camera — desktop controls @critical", () => {
     );
   });
 
-  test("keyboard shortcut f does not crash", async ({ frigateApp }) => {
+  test("fullscreen requests and releases a screen wake lock", async ({
+    frigateApp,
+  }) => {
+    const { page } = frigateApp;
+    await page.addInitScript(() => {
+      const setFullscreen = (element: Element | null) => {
+        Object.defineProperty(document, "fullscreenElement", {
+          configurable: true,
+          value: element,
+        });
+      };
+      Element.prototype.requestFullscreen = async function () {
+        setFullscreen(this);
+        this.dispatchEvent(new Event("fullscreenchange"));
+      };
+      document.exitFullscreen = async () => {
+        const previous = document.fullscreenElement;
+        setFullscreen(null);
+        previous?.dispatchEvent(new Event("fullscreenchange"));
+      };
+      Object.defineProperty(navigator, "wakeLock", {
+        value: {
+          request: async (type: string) => {
+            document.body.dataset.lock = type;
+            return {
+              release: async () => {
+                document.body.dataset.lock = "released";
+              },
+            };
+          },
+        },
+      });
+    });
     await frigateApp.goto("/");
-    await frigateApp.page.keyboard.press("f");
-    await expect(frigateApp.page.locator("body")).toBeVisible();
-    // Note: headless Chromium rejects fullscreen requests without a user
-    // gesture, so document.fullscreenElement cannot be asserted reliably
-    // in e2e. We assert the keypress doesn't crash the app; real
-    // fullscreen behavior is covered by manual testing.
+    await expect(
+      new LivePage(page, true).cameraCard("front_door").first(),
+    ).toBeVisible();
+    await page.keyboard.press("f");
+    await expect(page.locator("body")).toHaveAttribute("data-lock", "screen");
+    await page.evaluate(() => document.exitFullscreen());
+    await expect(page.locator("body")).toHaveAttribute("data-lock", "released");
   });
 
   test("settings gear opens a dropdown with Stream/Play menu items", async ({

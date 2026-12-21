@@ -6,6 +6,7 @@
  * library selector.
  */
 
+import { PLACEHOLDER_PNG } from "../helpers/api-mocker";
 import { type Locator } from "@playwright/test";
 import { test, expect, type FrigateApp } from "../fixtures/frigate-test";
 import {
@@ -266,7 +267,9 @@ test.describe("Face Library — upload flow @high", () => {
     "Upload button has no accessible text on mobile — icon-only on narrow viewports",
   );
 
-  test("Upload button opens the upload dialog", async ({ frigateApp }) => {
+  test("Upload rejects non-images and previews a dropped image", async ({
+    frigateApp,
+  }) => {
     await frigateApp.installDefaults({ faces: basicFacesMock() });
     await frigateApp.goto("/faces");
 
@@ -289,7 +292,32 @@ test.describe("Face Library — upload flow @high", () => {
     // UploadImageDialog renders a file input + confirm button.
     const dialog = frigateApp.page.getByRole("dialog");
     await expect(dialog).toBeVisible({ timeout: 5_000 });
-    await expect(dialog.locator('input[type="file"]')).toHaveCount(1);
+    const input = dialog.locator('input[type="file"]');
+    await input.setInputFiles({
+      name: "notes.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("notes"),
+    });
+    await expect(
+      dialog.getByText("Please select an image file."),
+    ).toBeVisible();
+
+    await input.evaluate(
+      (element, bytes) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(
+          new File([new Uint8Array(bytes)], "face.png", { type: "image/png" }),
+        );
+        element.dispatchEvent(
+          new DragEvent("drop", { bubbles: true, dataTransfer: transfer }),
+        );
+      },
+      [...PLACEHOLDER_PNG],
+    );
+    await expect(dialog.locator('img[src^="blob:"]')).toBeVisible();
+    await expect(dialog.getByText("Please select an image file.")).toHaveCount(
+      0,
+    );
   });
 });
 

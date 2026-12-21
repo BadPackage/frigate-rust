@@ -18,7 +18,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { toast } from "sonner";
 import { FaExclamationTriangle } from "react-icons/fa";
 import { LuCopy, LuRefreshCw } from "react-icons/lu";

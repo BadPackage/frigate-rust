@@ -24,7 +24,7 @@ import { LuSearch, LuInfo } from "react-icons/lu";
 import { TooltipPortal } from "@radix-ui/react-tooltip";
 import { useNavigate } from "react-router-dom";
 import { HiSquare2Stack } from "react-icons/hi2";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import { ImageShadowOverlay } from "../overlay/ImageShadowOverlay";
 import {
   Dialog,
@@ -240,10 +240,9 @@ export function GroupedClassificationCard({
     }
 
     if (cardRef.current) {
-      scrollIntoView(cardRef.current, {
+      scrollIntoViewIfNeeded(cardRef.current, {
         block: "center",
         behavior: "smooth",
-        scrollMode: "if-needed",
       });
     }
 

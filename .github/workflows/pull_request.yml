@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.x
-      - run: npm install
+      - run: npm ci
         working-directory: ./web
       - name: Lint
         run: npm run lint
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.x
-      - run: npm install
+      - run: npm ci
         working-directory: ./web
       - name: Build web
         run: npm run build
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.x
-      - run: npm install
+      - run: npm ci
         working-directory: ./web
       - name: Install Playwright Chromium
         run: npx playwright install chromium --with-deps

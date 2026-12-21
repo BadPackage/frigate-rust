@@ -173,7 +173,7 @@ test.describe("Error boundaries - clipboard refused @high", () => {
   test("a refused clipboard write reports the failure", async ({
     frigateApp,
   }) => {
-    // copy-to-clipboard treats a false return from execCommand as a failure
+    // The clipboard helper treats a false return from execCommand as a failure
     // and falls back to a prompt, which Playwright dismisses on its own.
     await frigateApp.page.addInitScript(() => {
       document.execCommand = () => false;

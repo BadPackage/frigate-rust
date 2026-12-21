@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TrackingDetailsSequence } from "@/types/timeline";
 import { getLifecycleItemDescription } from "@/utils/lifecycleUtil";
 import { useDetailStream } from "@/context/detail-stream-context";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import useUserInteraction from "@/hooks/use-user-interaction";
 import {
   formatUnixTimestampToDateTime,
@@ -193,8 +193,7 @@ export default function DetailStream({
 
     if (element) {
       setProgrammaticScroll();
-      scrollIntoView(element, {
-        scrollMode: "if-needed",
+      scrollIntoViewIfNeeded(element, {
         behavior: isMobile && isIOS && !isPWA && isInIframe ? "auto" : "smooth",
       });
     }
@@ -242,8 +241,7 @@ export default function DetailStream({
 
         if (isFullyInvisible) {
           setProgrammaticScroll();
-          scrollIntoView(element, {
-            scrollMode: "if-needed",
+          scrollIntoViewIfNeeded(element, {
             behavior:
               isMobile && isIOS && !isPWA && isInIframe ? "auto" : "smooth",
           });

@@ -85,7 +85,7 @@ import {
 } from "@/hooks/use-camera-activity";
 import useOptimisticState from "@/hooks/use-optimistic-state";
 import { Skeleton } from "@/components/ui/skeleton";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -744,8 +744,7 @@ function DetectionReview({
       `[data-start="${startTime + REVIEW_PADDING}"]`,
     );
     if (element) {
-      scrollIntoView(element, {
-        scrollMode: "if-needed",
+      scrollIntoViewIfNeeded(element, {
         behavior: "smooth",
       });
     }

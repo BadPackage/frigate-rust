@@ -16,7 +16,7 @@ import ExploreView from "../explore/ExploreView";
 import useKeyboardListener, {
   KeyModifiers,
 } from "@/hooks/use-keyboard-listener";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import InputWithTags from "@/components/input/InputWithTags";
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { formatDateToLocaleString } from "@/utils/dateUtil";
@@ -421,10 +421,9 @@ export default function SearchView({
       if (selectedIndex !== -1 && parent) {
         const target = parent.querySelector(".review-item-ring");
         if (target) {
-          scrollIntoView(target, {
+          scrollIntoViewIfNeeded(target, {
             block: "center",
             behavior: "smooth",
-            scrollMode: "if-needed",
           });
           target.classList.add(`outline-selected`);
           target.classList.remove("outline-transparent");
@@ -449,10 +448,9 @@ export default function SearchView({
       const parent = itemRefs.current[selectedIndex];
 
       if (selectedIndex !== -1 && parent) {
-        scrollIntoView(parent, {
+        scrollIntoViewIfNeeded(parent, {
           block: "center",
           behavior: "smooth",
-          scrollMode: "if-needed",
         });
       }
     }
