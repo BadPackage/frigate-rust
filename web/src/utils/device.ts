@@ -34,3 +34,7 @@ export function useMobileOrientation() {
   );
   return { isPortrait };
 }
+
+export function useSidePanel() {
+  return useSyncExternalStore(subscribe, () => window.innerWidth >= 1024);
+}

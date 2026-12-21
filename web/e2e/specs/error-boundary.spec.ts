@@ -30,7 +30,7 @@ async function breakStatusbar(app: FrigateApp) {
   await app.goto("/");
 }
 
-/** GeneralSettings and the status bar both read profiles, so both throw. */
+/** AccountMenu and the status bar both read profiles, so both throw. */
 async function breakAllDesktopChrome(app: FrigateApp) {
   await app.page.route("**/api/profiles**", (route) =>
     route.fulfill({

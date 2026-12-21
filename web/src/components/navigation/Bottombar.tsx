@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import useStatusMessages from "@/hooks/use-status-messages";
 import StatusMessageList from "../StatusMessageList";
 import { useIsAdmin } from "@/hooks/use-is-admin";
-import GeneralSettings from "../menu/GeneralSettings";
+import AccountMenu from "../menu/AccountMenu";
 import useNavigation from "@/hooks/use-navigation";
 import { cn } from "@/lib/utils";
 import { isMobile } from "@/utils/device";
@@ -72,7 +72,7 @@ function Bottombar() {
           Icon={item.icon}
         />
       ))}
-      <GeneralSettings large={large} className="p-2" />
+      <AccountMenu large={large} className="p-2" />
       <StatusAlertNav large={large} className="p-2" />
     </div>
   );

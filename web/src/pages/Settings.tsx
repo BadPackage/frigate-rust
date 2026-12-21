@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { isMobile } from "@/utils/device";
+import { isMobile, useSidePanel } from "@/utils/device";
 import {
   LuChevronDown,
   LuChevronRight,
@@ -27,20 +27,13 @@ import SaveAllPreviewPopover from "@/components/overlay/detail/SaveAllPreviewPop
 import { ProfileSectionDropdown } from "@/components/settings/ProfileSectionDropdown";
 import type { FrigateConfig } from "@/types/frigateConfig";
 import type { PolygonType } from "@/types/canvas";
-import {
-  canOpenSetting,
-  settingsPages,
-  settingUrl,
-  topicNames,
-  topicUrl,
-} from "@/types/settings";
+import { settingUrl, topicUrl } from "@/types/settings";
 import { isReplayCamera } from "@/utils/cameraUtil";
 import { cn } from "@/lib/utils";
 import SettingsDirectory from "@/views/settings/SettingsDirectory";
-import {
-  pendingPage,
-  useSettingsChanges,
-} from "@/views/settings/use-settings-changes";
+import { useSharedSettingsChanges } from "@/views/settings/settings-changes-context";
+import { useSettingsLocation } from "@/views/settings/use-settings-location";
+import { pendingPage } from "@/views/settings/use-settings-changes";
 import { useSettingsProfiles } from "@/views/settings/use-settings-profiles";
 
 const SingleSectionPage = lazy(() =>
@@ -68,12 +61,8 @@ export default function Settings() {
   const { t } = useTranslation(["views/settings"]);
   const isAdmin = useIsAdmin();
   const [params, setParams] = useSearchParams();
-  const page = settingsPages.find(
-    ({ key }) => key === params.get("page") && canOpenSetting(key, isAdmin),
-  );
-  const topic =
-    page?.topic ??
-    topicNames.find((id) => id === params.get("topic") && isAdmin);
+  const { page, topic } = useSettingsLocation();
+  const sidePanel = useSidePanel();
   const cameraPage = page?.level === "camera";
   const { data: config } = useSWR<FrigateConfig>("config");
   const cameras = useMemo(
@@ -98,7 +87,7 @@ export default function Settings() {
     isAdmin,
   );
   const { profileState } = profiles;
-  const changes = useSettingsChanges(config, profileState.profileFriendlyNames);
+  const changes = useSharedSettingsChanges();
   const { send: sendRestart } = useRestart();
   const pending = new Set(
     changes.pendingKeys.map(pendingPage).filter((key) => key !== undefined),
@@ -156,13 +145,17 @@ export default function Settings() {
             <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
           ) : (
             <>
-              <Link
-                className="text-sm font-medium text-muted-foreground hover:text-primary"
-                to={home}
-              >
-                {title}
-              </Link>
-              <LuChevronRight className="size-4 text-muted-foreground" />
+              {!sidePanel && (
+                <>
+                  <Link
+                    className="text-sm font-medium text-muted-foreground hover:text-primary"
+                    to={home}
+                  >
+                    {title}
+                  </Link>
+                  <LuChevronRight className="size-4 text-muted-foreground" />
+                </>
+              )}
               {page ? (
                 <Link
                   className="truncate font-medium hover:text-selected"
@@ -177,7 +170,7 @@ export default function Settings() {
               )}
             </>
           )}
-          {page && (
+          {page && !sidePanel && (
             <Button asChild size="xs" variant="ghost">
               <Link
                 to={home}
@@ -191,14 +184,32 @@ export default function Settings() {
         </nav>
         <div className="flex flex-wrap items-center gap-2">
           {counterpart && (
-            <Link
-              className="rounded-lg border border-secondary px-3 py-2 text-sm hover:bg-secondary"
-              to={settingUrl(counterpart, selectedCamera)}
-            >
-              {t(
-                cameraPage ? "directory.viewDefaults" : "directory.editCamera",
+            <div className="flex rounded-lg bg-secondary p-1 text-sm">
+              {(["defaults", "camera"] as const).map((scope) =>
+                (scope === "camera") === cameraPage ? (
+                  <span
+                    key={scope}
+                    aria-current="true"
+                    className="rounded-md bg-background px-3 py-1 font-medium shadow-sm"
+                  >
+                    {t("directory." + scope)}
+                  </span>
+                ) : (
+                  <Link
+                    key={scope}
+                    aria-label={t(
+                      cameraPage
+                        ? "directory.viewDefaults"
+                        : "directory.editCamera",
+                    )}
+                    className="rounded-md px-3 py-1 text-muted-foreground hover:text-primary"
+                    to={settingUrl(counterpart, selectedCamera)}
+                  >
+                    {t("directory." + scope)}
+                  </Link>
+                ),
               )}
-            </Link>
+            </div>
           )}
           {page?.key === "masksAndZones" && (
             <ZoneMaskFilterButton

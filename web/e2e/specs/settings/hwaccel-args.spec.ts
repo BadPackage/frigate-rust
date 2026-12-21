@@ -447,7 +447,9 @@ test.describe("hwaccel args widget @medium", () => {
     await page.getByRole("button", { name: "Base Config" }).click();
     await page.getByRole("menuitem", { name: /night/i }).click();
     await expect(page.getByRole("button", { name: /night/i })).toBeVisible();
-    await page.getByRole("link", { name: "Search settings" }).click();
+    if (frigateApp.isMobile) {
+      await page.getByRole("link", { name: "Search settings" }).click();
+    }
     await page.getByRole("searchbox").fill("FFmpeg");
     await page.getByRole("link", { name: "FFmpeg Camera" }).click();
     await radio(frigateApp, "root_hwaccel_args", "disabled").click();
@@ -662,7 +664,9 @@ const showGlobalArgs = async (app: FrigateApp) => {
 };
 
 const switchSection = async (app: FrigateApp, name: string) => {
-  await app.page.getByRole("link", { name: "Search settings" }).click();
+  if (app.isMobile) {
+    await app.page.getByRole("link", { name: "Search settings" }).click();
+  }
   await app.page.getByRole("searchbox", { name: "Search settings" }).fill(name);
   await app.page
     .getByRole("link", { name: name + " Defaults", exact: true })

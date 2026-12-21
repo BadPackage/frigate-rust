@@ -219,6 +219,11 @@
   },
   "general": {
     "title": "UI Settings",
+    "appearance": {
+      "mode": "Use a light or dark interface, or follow your device.",
+      "theme": "The color scheme used across the interface.",
+      "language": "The language used across the interface."
+    },
     "liveDashboard": {
       "title": "Live Dashboard",
       "automaticLiveView": {

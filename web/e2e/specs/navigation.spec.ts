@@ -122,32 +122,49 @@ test.describe("Navigation — conditional items @critical", () => {
   });
 });
 
-test.describe("Navigation — settings menu (desktop) @critical", () => {
+test.describe("Navigation — settings panel (desktop) @critical", () => {
   test.skip(
     ({ frigateApp }) => frigateApp.isMobile,
-    "Sidebar settings menu is desktop-only",
+    "The settings side panel is desktop-only",
   );
 
   const TARGETS = [
-    { label: "Settings", url: /\/settings/ },
-    { label: "System Status", url: /\/system/ },
+    { label: "Select Storage", url: /\/system#storage/ },
+    { label: "Select Logs", url: /\/logs/ },
     { label: "Configuration Editor", url: /\/config/ },
   ];
 
   for (const target of TARGETS) {
-    test(`menu → ${target.label} navigates`, async ({ frigateApp }) => {
+    test(`settings → ${target.label} navigates`, async ({ frigateApp }) => {
       await frigateApp.goto("/");
-      const gear = frigateApp.page
-        .locator("aside .mb-8 div[class*='cursor-pointer']")
-        .first();
+      const gear = frigateApp.page.locator('aside a[href="/settings"]');
       await gear.click();
-      await expect(
-        frigateApp.page.getByLabel("Logs", { exact: true }),
-      ).toHaveCount(0);
-      await frigateApp.page.getByLabel(target.label, { exact: true }).click();
+      await expect(frigateApp.page).toHaveURL(/\/settings$/);
+      const panel = frigateApp.page.getByRole("navigation", {
+        name: "Settings",
+      });
+      await panel.getByRole("link", { name: target.label }).click();
       await expect(frigateApp.page).toHaveURL(target.url);
+      await expect(panel).toBeVisible();
+      await expect(gear).toHaveClass(/bg-selected/);
     });
   }
+
+  test("the account menu holds the theme and personal actions", async ({
+    frigateApp,
+  }) => {
+    const { page } = frigateApp;
+    await frigateApp.goto("/");
+    await page
+      .locator("aside")
+      .getByRole("button", { name: "Account" })
+      .click();
+    await page.getByRole("menuitemradio", { name: "Dark" }).click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expect(page.getByRole("menuitem", { name: "Logout" })).toBeVisible();
+    await page.getByRole("menuitem", { name: "UI settings" }).click();
+    await expect(page).toHaveURL(/page=uiSettings/);
+  });
 });
 
 test.describe("Navigation — mobile @critical @mobile", () => {
@@ -173,6 +190,19 @@ test.describe("Navigation — mobile @critical @mobile", () => {
     await expect(
       frigateApp.page.locator('a[href="/review"]').first(),
     ).toBeVisible();
+  });
+
+  test("the menu drawer reaches settings", async ({ frigateApp }) => {
+    test.skip(!frigateApp.isMobile, "Mobile-only");
+    const { page } = frigateApp;
+    await frigateApp.goto("/");
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("button", { name: "Light" }).click();
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await drawer.getByLabel("Settings", { exact: true }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(drawer).toHaveCount(0);
   });
 
   // iOS 26+ blurs the top of a Home Screen web app unless WebKit finds an

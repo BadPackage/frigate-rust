@@ -7,10 +7,17 @@ test.describe("Settings directory @high @mobile", () => {
   }) => {
     const { page } = frigateApp;
     await frigateApp.goto("/settings");
+    if (!frigateApp.isMobile) {
+      await page.getByRole("button", { name: /Recordings and review/ }).click();
+      await page.getByRole("link", { name: "Recording", exact: true }).click();
+      await page.getByRole("link", { name: "Edit for a camera" }).click();
+    }
     await page.getByRole("button", { name: "Select a camera" }).click();
     await page.getByRole("menuitemradio", { name: "Backyard" }).click();
-    await page.getByRole("link", { name: /Recordings and review/ }).click();
-    await page.getByRole("link", { name: "Recording Camera" }).click();
+    if (frigateApp.isMobile) {
+      await page.getByRole("link", { name: /Recordings and review/ }).click();
+      await page.getByRole("link", { name: "Recording Camera" }).click();
+    }
     await expect(page).toHaveURL(/page=cameraRecording&camera=backyard/);
     await page.reload();
     await expect(
@@ -19,10 +26,12 @@ test.describe("Settings directory @high @mobile", () => {
     await expect(
       page.getByRole("link", { name: "View defaults" }),
     ).toBeVisible();
-    await page.goBack();
-    await expect(
-      page.getByRole("link", { name: "Recording Defaults" }),
-    ).toBeVisible();
+    if (frigateApp.isMobile) {
+      await page.goBack();
+      await expect(
+        page.getByRole("link", { name: "Recording Defaults" }),
+      ).toBeVisible();
+    }
   });
 
   test("search finds configuration fields and restores the query on Back", async ({

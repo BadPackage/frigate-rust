@@ -2,17 +2,13 @@ import { useMemo } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
-  LuBell,
-  LuBrain,
-  LuScan,
   LuChevronRight,
   LuHardDrive,
-  LuMonitor,
-  LuNetwork,
+  LuActivity,
+  LuFileCode,
+  LuScrollText,
   LuSearch,
-  LuShield,
   LuVideo,
-  LuWrench,
   LuMap,
   LuUsers,
   LuSlidersHorizontal,
@@ -30,18 +26,8 @@ import {
 import { useAllCameraOverrides } from "@/hooks/use-config-override";
 import type { FrigateConfig } from "@/types/frigateConfig";
 import { cn } from "@/lib/utils";
-
-const icons = {
-  cameras: LuVideo,
-  detection: LuScan,
-  recordings: LuHardDrive,
-  display: LuMonitor,
-  alerts: LuBell,
-  intelligence: LuBrain,
-  access: LuShield,
-  network: LuNetwork,
-  maintenance: LuWrench,
-};
+import { useSidePanel } from "@/utils/device";
+import { topicIcons } from "./topicIcons";
 
 const shortcuts = [
   ["cameraManagement", LuVideo],
@@ -49,6 +35,12 @@ const shortcuts = [
   ["globalRecording", LuHardDrive],
   ["users", LuUsers],
   ["uiSettings", LuSlidersHorizontal],
+] as const;
+
+const systemLinks = [
+  ["/system", LuActivity, "menu.systemOverview"],
+  ["/logs", LuScrollText, "menu.systemLogs"],
+  ["/config", LuFileCode, "menu.configurationEditor"],
 ] as const;
 
 // Index translated field names and YAML keys, never configuration values.
@@ -84,6 +76,7 @@ export default function SettingsDirectory({
     "config/global",
     "config/cameras",
   ]);
+  const sidePanel = useSidePanel();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const query = params.get("q") ?? "";
@@ -143,24 +136,26 @@ export default function SettingsDirectory({
     ? config?.cameras[camera]?.profiles?.[profileName]
     : undefined;
   return (
-    <div className="mx-auto w-full max-w-6xl pb-8">
-      <div className="relative my-5 md:my-7">
-        <LuSearch className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          autoFocus={!!location.state?.focusSearch}
-          type="search"
-          className="h-12 rounded-xl bg-background_alt pl-12 text-base"
-          aria-label={t("directory.search")}
-          placeholder={t("directory.placeholder")}
-          value={query}
-          onChange={(event) => {
-            const next = new URLSearchParams(params);
-            if (event.target.value) next.set("q", event.target.value);
-            else next.delete("q");
-            setParams(next, { replace: true });
-          }}
-        />
-      </div>
+    <div className={cn("mx-auto w-full max-w-6xl pb-8", sidePanel && "pt-4")}>
+      {!sidePanel && (
+        <div className="relative my-5 md:my-7">
+          <LuSearch className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            autoFocus={!!location.state?.focusSearch}
+            type="search"
+            className="h-12 rounded-xl bg-background_alt pl-12 text-base"
+            aria-label={t("directory.search")}
+            placeholder={t("directory.placeholder")}
+            value={query}
+            onChange={(event) => {
+              const next = new URLSearchParams(params);
+              if (event.target.value) next.set("q", event.target.value);
+              else next.delete("q");
+              setParams(next, { replace: true });
+            }}
+          />
+        </div>
+      )}
       {home ? (
         <>
           <h2 className="mb-3 text-sm font-medium text-muted-foreground">
@@ -183,7 +178,7 @@ export default function SettingsDirectory({
           </h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {topicNames.map((id) => {
-              const Icon = icons[id];
+              const Icon = topicIcons[id];
               const modified = settingsPages.some(
                 (page) => page.topic === id && pending.has(page.key),
               );
@@ -214,6 +209,22 @@ export default function SettingsDirectory({
               );
             })}
           </div>
+          <h2 className="mt-7 mb-3 text-sm font-medium text-muted-foreground">
+            {t("menu.system")}
+          </h2>
+          <div className="divide-y divide-secondary overflow-hidden rounded-xl border border-secondary bg-background_alt">
+            {systemLinks.map(([url, Icon, key]) => (
+              <Link
+                key={url}
+                to={url}
+                className="flex items-center gap-3 px-4 py-3 text-sm font-medium hover:bg-secondary"
+              >
+                <Icon className="size-4 text-selected" />
+                <span className="flex-1">{t(key, { ns: "common" })}</span>
+                <LuChevronRight className="size-4 text-muted-foreground" />
+              </Link>
+            ))}
+          </div>
         </>
       ) : (
         <>
@@ -228,7 +239,7 @@ export default function SettingsDirectory({
                 ({ links }) => links[0].topic === id,
               );
               if (!pages.length) return null;
-              const Icon = icons[id];
+              const Icon = topicIcons[id];
               return (
                 <section key={id}>
                   {(!topic || search) && (

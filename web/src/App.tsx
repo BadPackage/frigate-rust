@@ -27,6 +27,7 @@ const Explore = lazy(() => import("@/pages/Explore"));
 const Exports = lazy(() => import("@/pages/Exports"));
 const ConfigEditor = lazy(() => import("@/pages/ConfigEditor"));
 const System = lazy(() => import("@/pages/System"));
+const Manage = lazy(() => import("@/pages/Manage"));
 const Settings = lazy(() => import("@/pages/Settings"));
 const UIPlayground = lazy(() => import("@/pages/UIPlayground"));
 const FaceLibrary = lazy(() => import("@/pages/FaceLibrary"));
@@ -138,17 +139,25 @@ function DefaultAppView() {
               <Route path="/review" element={<Events />} />
               <Route path="/explore" element={<Explore />} />
               <Route path="/export" element={<Exports />} />
-              <Route path="/settings" element={<Settings />} />
             </Route>
             <Route element={<ProtectedRoute requiredRoles={["admin"]} />}>
-              <Route path="/system" element={<System />} />
-              <Route path="/config" element={<ConfigEditor />} />
-              <Route path="/logs" element={<System />} />
               <Route path="/faces" element={<FaceLibrary />} />
               <Route path="/classification" element={<Classification />} />
               <Route path="/chat" element={<Chat />} />
               <Route path="/playground" element={<UIPlayground />} />{" "}
               <Route path="/replay" element={<Replay />} />{" "}
+            </Route>
+            <Route element={<Manage />}>
+              <Route
+                element={<ProtectedRoute requiredRoles={mainRouteRoles} />}
+              >
+                <Route path="/settings" element={<Settings />} />
+              </Route>
+              <Route element={<ProtectedRoute requiredRoles={["admin"]} />}>
+                <Route path="/system" element={<System />} />
+                <Route path="/config" element={<ConfigEditor />} />
+                <Route path="/logs" element={<System />} />
+              </Route>
             </Route>
             <Route path="/unauthorized" element={<AccessDenied />} />
             <Route path="*" element={<Redirect to="/" />} />

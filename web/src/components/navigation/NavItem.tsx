@@ -28,6 +28,7 @@ type NavItemProps = {
   Icon: IconType;
   onClick?: () => void;
   large?: boolean;
+  active?: boolean;
 };
 
 export default function NavItem({
@@ -36,6 +37,7 @@ export default function NavItem({
   Icon,
   onClick,
   large,
+  active,
 }: NavItemProps) {
   const { t } = useTranslation(["common"]);
   if (item.enabled == false) {
@@ -51,7 +53,9 @@ export default function NavItem({
           "flex flex-col items-center justify-center rounded-lg p-[6px]",
           className,
           large && "size-12",
-          variants[item.variant ?? "primary"][isActive ? "active" : "inactive"],
+          variants[item.variant ?? "primary"][
+            (active ?? isActive) ? "active" : "inactive"
+          ],
         )
       }
     >

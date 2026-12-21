@@ -27,6 +27,13 @@ import {
 } from "../../components/ui/select";
 import { useTranslation } from "react-i18next";
 import { AuthContext } from "@/context/auth-context";
+import { useLanguage } from "@/context/language-provider";
+import {
+  colorSchemes,
+  friendlyColorSchemeName,
+  useTheme,
+} from "@/context/theme-provider";
+import { supportedLanguageKeys } from "@/lib/const";
 import {
   SettingsGroupCard,
   SPLIT_ROW_CLASS_NAME,
@@ -60,6 +67,15 @@ import {
   UiSettingsFile,
 } from "@/utils/uiSettingsTransfer";
 
+const THEMES = ["light", "dark", "system"] as const;
+const LANGUAGE_LABEL_KEYS: Record<string, string> = {
+  "nb-NO": "nb",
+  "yue-Hant": "yue",
+  "zh-CN": "zhCN",
+  "zh-Hant": "zhHant",
+  "pt-BR": "ptBR",
+  "sr-Latn": "srLatn",
+};
 const WEEK_STARTS_ON = ["Sunday", "Monday"];
 const IMPORT_FAILED_FLAG = "frigate-ui-settings-import-failed";
 
@@ -143,6 +159,16 @@ export default function UiSettingsView() {
   const { data: config } = useSWR<FrigateConfig>("config");
   const { t } = useTranslation("views/settings");
   const { auth } = useContext(AuthContext);
+  const { theme, colorScheme, setTheme, setColorScheme } = useTheme();
+  const { language, setLanguage } = useLanguage();
+  const themeLabel = (id: typeof theme) =>
+    t(id === "system" ? "menu.withSystem" : "menu.darkMode." + id, {
+      ns: "common",
+    });
+  const languageLabel = (code: string) =>
+    t("menu.language." + (LANGUAGE_LABEL_KEYS[code] ?? code), {
+      ns: "common",
+    });
   const username = auth?.user?.username;
 
   const PLAYBACK_RATE_DEFAULT = [0.5, 1, 2, 4, 8, 16];
@@ -450,6 +476,105 @@ export default function UiSettingsView() {
           {t("general.title")}
         </Heading>
         <div className="space-y-6 w-full max-w-5xl">
+          <SettingsGroupCard title={t("menu.appearance", { ns: "common" })}>
+            <div className="space-y-6">
+              <ValueSettingRow
+                id="appearance-mode"
+                label={t("menu.darkMode.label", { ns: "common" })}
+                description={t("general.appearance.mode")}
+                control={
+                  <Select
+                    value={theme}
+                    onValueChange={(value) => setTheme(value as typeof theme)}
+                  >
+                    <SelectTrigger
+                      id="appearance-mode"
+                      className="w-full md:w-72"
+                    >
+                      {themeLabel(theme)}
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {THEMES.map((id) => (
+                          <SelectItem
+                            key={id}
+                            className="cursor-pointer"
+                            value={id}
+                          >
+                            {themeLabel(id)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                }
+              />
+              <ValueSettingRow
+                id="appearance-theme"
+                label={t("menu.theme.label", { ns: "common" })}
+                description={t("general.appearance.theme")}
+                control={
+                  <Select
+                    value={colorScheme}
+                    onValueChange={(value) =>
+                      setColorScheme(value as typeof colorScheme)
+                    }
+                  >
+                    <SelectTrigger
+                      id="appearance-theme"
+                      className="w-full md:w-72"
+                    >
+                      {t(friendlyColorSchemeName(colorScheme), {
+                        ns: "common",
+                      })}
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {colorSchemes.map((id) => (
+                          <SelectItem
+                            key={id}
+                            className="cursor-pointer"
+                            value={id}
+                          >
+                            {t(friendlyColorSchemeName(id), { ns: "common" })}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                }
+              />
+              <ValueSettingRow
+                id="appearance-language"
+                label={t("menu.languages", { ns: "common" })}
+                description={t("general.appearance.language")}
+                control={
+                  <Select value={language.trim()} onValueChange={setLanguage}>
+                    <SelectTrigger
+                      id="appearance-language"
+                      className="w-full md:w-72"
+                    >
+                      {languageLabel(language.trim())}
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {supportedLanguageKeys.map((id) => (
+                          <SelectItem
+                            key={id}
+                            className="cursor-pointer"
+                            value={id}
+                          >
+                            {languageLabel(id)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                }
+              />
+            </div>
+          </SettingsGroupCard>
+
           <SettingsGroupCard title={t("general.liveDashboard.title")}>
             <div className="space-y-6">
               {liveDashboardSwitchRows.map((row) => (

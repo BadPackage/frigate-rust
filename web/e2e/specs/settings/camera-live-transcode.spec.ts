@@ -6,6 +6,7 @@
  * appear in the list as soon as the switch flips.
  */
 
+import { systemTab } from "../../helpers/system-tabs";
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,9 +182,15 @@ test.describe("live stream order and transcoded streams @medium", () => {
       .poll(() => streamNames(frigateApp.page))
       .toEqual(["Main", "Sub"]);
 
-    await frigateApp.page
-      .getByRole("link", { name: "Search settings" })
-      .click();
+    if (frigateApp.isMobile) {
+      await frigateApp.page
+        .getByRole("link", { name: "Search settings" })
+        .click();
+    } else {
+      // drafts outlive a visit to the system pages
+      await systemTab(frigateApp, "storage").click();
+      await expect(frigateApp.page).toHaveURL(/\/system#storage/);
+    }
     await frigateApp.page.getByRole("searchbox").fill("Snapshots");
     await frigateApp.page
       .getByRole("link", { name: "Snapshots Camera" })
