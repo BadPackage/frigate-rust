@@ -1,5 +1,14 @@
+import {
+  LuArrowUpRight,
+  LuBell,
+  LuChevronDown,
+  LuClapperboard,
+  LuLayoutDashboard,
+  LuVideo,
+} from "react-icons/lu";
 import { useFrigateReviews } from "@/api/ws";
-import Logo from "@/components/Logo";
+import ViewHeading from "@/components/ViewHeading";
+import { Link } from "react-router-dom";
 import { CameraGroupSelector } from "@/components/filter/CameraGroupSelector";
 import { LiveGridIcon, LiveListIcon } from "@/components/icons/LiveIcons";
 import { AnimatedEventCard } from "@/components/card/AnimatedEventCard";
@@ -38,7 +47,6 @@ import {
 import useSWR from "swr";
 import DraggableGridLayout from "./DraggableGridLayout";
 import { IoClose } from "react-icons/io5";
-import { LuLayoutDashboard } from "react-icons/lu";
 import { cn } from "@/lib/utils";
 import {
   AudioState,
@@ -78,11 +86,15 @@ export default function LiveDashboardView({
 
   const { data: config } = useSWR<FrigateConfig>("config");
 
-  const [mobileLayout, setMobileLayout] = useUserPersistence<"grid" | "list">(
+  const [layoutMode, setLayoutMode] = useUserPersistence<"grid" | "list">(
     "live-layout",
     isDesktop ? "grid" : "list",
   );
 
+  const [showAlerts, setShowAlerts] = useUserPersistence(
+    "live-show-alerts",
+    true,
+  );
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const birdseyeContainerRef = useRef<HTMLDivElement>(null);
@@ -433,47 +445,105 @@ export default function LiveDashboardView({
     onSaveMuting(true);
   };
 
+  const tileCount =
+    cameras.length + Number(includeBirdseye && !!birdseyeConfig?.enabled);
+  const featureFirst =
+    layoutMode === "grid" &&
+    isDesktop &&
+    !includeBirdseye &&
+    cameras.length === 3 &&
+    cameras.every(({ detect }) => {
+      const ratio = detect.width / detect.height;
+      return ratio >= 1 && ratio <= 2;
+    });
+
   return (
     <div
       className="scrollbar-container size-full scrollbar-gutter-stable overflow-y-auto px-1 pt-2 select-none md:p-2"
       ref={containerRef}
     >
-      {isMobile && (
-        <div className="relative flex h-11 items-center justify-between">
-          <Logo className="absolute inset-x-1/2 h-8 -translate-x-1/2" />
-          <div className="w-[calc(50%-1rem)]">
-            <CameraGroupSelector />
-          </div>
+      {!fullscreen && (
+        <header className="mb-3 flex flex-wrap items-center gap-2 border-b border-secondary-highlight px-1 pb-3 md:px-2 md:pt-1">
+          {isMobile ? (
+            <div className="mr-auto max-w-[42%] min-w-0">
+              <CameraGroupSelector />
+            </div>
+          ) : (
+            <div className="mr-auto flex min-w-0 items-center gap-4">
+              <ViewHeading
+                icon={LuVideo}
+                title={t("menu.live.title", { ns: "common" })}
+                count={tileCount}
+              />
+              {cameraGroup !== "default" && (
+                <span className="truncate border-l border-secondary-highlight pl-4 text-sm text-muted-foreground smart-capitalize">
+                  {cameraGroup.replaceAll("_", " ")}
+                </span>
+              )}
+            </div>
+          )}
+          {events.length > 0 && (
+            <Button
+              size="sm"
+              className="gap-2 rounded-xl"
+              aria-expanded={showAlerts}
+              aria-label={t("dashboard.recent")}
+              onClick={() => setShowAlerts(!showAlerts)}
+            >
+              <LuBell className="size-4 text-severity_alert" />
+              <span className="hidden sm:inline">{t("dashboard.recent")}</span>
+              {events.length}
+              <LuChevronDown
+                className={cn("size-4", showAlerts && "rotate-180")}
+              />
+            </Button>
+          )}
+          <Button
+            asChild
+            size="sm"
+            variant="ghost"
+            className="gap-1 rounded-xl"
+          >
+            <Link
+              aria-label={t("menu.review", { ns: "common" })}
+              to={
+                cameraGroup !== "default" && alertCameras
+                  ? `/review?cameras=${encodeURIComponent(alertCameras)}`
+                  : "/review"
+              }
+            >
+              <span className="hidden sm:inline">
+                {t("menu.review", { ns: "common" })}
+              </span>
+              <LuArrowUpRight className="hidden size-4 sm:block" />
+              <LuClapperboard className="size-5 sm:hidden" />
+            </Link>
+          </Button>
           {(!cameraGroup || cameraGroup == "default" || isMobileOnly) && (
-            <div className="flex items-center gap-1">
-              <Button
-                className={
-                  mobileLayout == "grid"
-                    ? "bg-blue-900/60 focus:bg-blue-900/60"
-                    : "bg-secondary"
-                }
-                aria-label="Use mobile grid layout"
-                size="sm"
-                onClick={() => setMobileLayout("grid")}
-              >
-                <div className="size-5">
-                  <LiveGridIcon layout={mobileLayout} />
-                </div>
-              </Button>
-              <Button
-                className={
-                  mobileLayout == "list"
-                    ? "bg-blue-900/60 focus:bg-blue-900/60"
-                    : "bg-secondary"
-                }
-                aria-label="Use mobile list layout"
-                size="sm"
-                onClick={() => setMobileLayout("list")}
-              >
-                <div className="size-5">
-                  <LiveListIcon layout={mobileLayout} />
-                </div>
-              </Button>
+            <div className="flex gap-1 rounded-xl border border-secondary-highlight bg-background_alt p-1">
+              {(["grid", "list"] as const).map((layout) => (
+                <Button
+                  key={layout}
+                  size="icon"
+                  variant="ghost"
+                  className="size-8 rounded-lg aria-pressed:bg-secondary"
+                  aria-pressed={layoutMode === layout}
+                  aria-label={
+                    layout === "grid"
+                      ? t("dashboard.grid")
+                      : t("dashboard.list")
+                  }
+                  onClick={() => setLayoutMode(layout)}
+                >
+                  <div className="size-5">
+                    {layout === "grid" ? (
+                      <LiveGridIcon layout={layoutMode} />
+                    ) : (
+                      <LiveListIcon layout={layoutMode} />
+                    )}
+                  </div>
+                </Button>
+              ))}
             </div>
           )}
           {cameraGroup && cameraGroup !== "default" && isTablet && (
@@ -484,7 +554,8 @@ export default function LiveDashboardView({
                     ? "bg-selected text-primary"
                     : "bg-secondary text-secondary-foreground",
                 )}
-                aria-label="Enter layout editing mode"
+                aria-label={t("dashboard.edit")}
+                aria-pressed={isEditMode}
                 size="sm"
                 onClick={() =>
                   setIsEditMode((prevIsEditMode) => !prevIsEditMode)
@@ -498,15 +569,15 @@ export default function LiveDashboardView({
               </Button>
             </div>
           )}
-        </div>
+        </header>
       )}
 
       {cameras.length == 0 && !includeBirdseye ? (
         <NoCameraView cameraGroup={cameraGroup} />
       ) : (
         <>
-          {!fullscreen && events && events.length > 0 && (
-            <ScrollArea>
+          {!fullscreen && showAlerts && events.length > 0 && (
+            <ScrollArea className="mx-1 mb-4 rounded-2xl border border-secondary-highlight bg-background_alt p-2">
               <TooltipProvider>
                 <div className="flex items-center gap-2 px-1">
                   {events.map((event) => {
@@ -529,9 +600,14 @@ export default function LiveDashboardView({
             <>
               <div
                 className={cn(
-                  "mt-2 grid grid-cols-1 gap-2 px-2 md:gap-4",
-                  mobileLayout == "grid" &&
-                    "grid-cols-2 xl:grid-cols-3 3xl:grid-cols-4",
+                  "grid grid-cols-1 gap-2 px-2 md:gap-3",
+                  layoutMode === "list" && "mx-auto max-w-6xl",
+                  layoutMode === "grid" && tileCount > 1 && "grid-cols-2",
+                  layoutMode === "grid" &&
+                    tileCount > 4 &&
+                    "xl:grid-cols-3 3xl:grid-cols-4",
+                  featureFirst &&
+                    "lg:grid-cols-3 lg:*:first:col-span-2 lg:*:first:row-span-2",
                   isMobile && "px-0",
                 )}
               >
@@ -541,9 +617,9 @@ export default function LiveDashboardView({
                       const aspectRatio =
                         birdseyeConfig.width / birdseyeConfig.height;
                       if (aspectRatio > 2) {
-                        return `${mobileLayout == "grid" && "col-span-2"} aspect-wide`;
+                        return `${layoutMode == "grid" && tileCount > 1 && "col-span-2"} aspect-wide`;
                       } else if (aspectRatio < 1) {
-                        return `${mobileLayout == "grid" && "row-span-2 h-full"} aspect-tall`;
+                        return `${layoutMode == "grid" && "row-span-2 h-full"} aspect-tall`;
                       } else {
                         return "aspect-video";
                       }
@@ -563,9 +639,9 @@ export default function LiveDashboardView({
                   const aspectRatio =
                     camera.detect.width / camera.detect.height;
                   if (aspectRatio > 2) {
-                    grow = `${mobileLayout == "grid" && "col-span-2"} aspect-wide`;
+                    grow = `${layoutMode == "grid" && tileCount > 1 && "col-span-2"} aspect-wide`;
                   } else if (aspectRatio < 1) {
-                    grow = `${mobileLayout == "grid" && "row-span-2 h-full"} aspect-tall`;
+                    grow = `${layoutMode == "grid" && "row-span-2 h-full"} aspect-tall`;
                   } else {
                     grow = "aspect-video";
                   }

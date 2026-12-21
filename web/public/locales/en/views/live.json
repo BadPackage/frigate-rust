@@ -1,4 +1,10 @@
 {
+  "dashboard": {
+    "recent": "Alerts in the last hour",
+    "grid": "Grid view",
+    "list": "List view",
+    "edit": "Edit layout"
+  },
   "documentTitle": {
     "default": "Live - Frigate",
     "withCamera": "{{camera}} - Live - Frigate"

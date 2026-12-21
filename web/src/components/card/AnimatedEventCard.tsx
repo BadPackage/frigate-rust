@@ -1,3 +1,4 @@
+import { resolveCameraName } from "@/hooks/use-camera-friendly-name";
 import TimeAgo from "../dynamic/TimeAgo";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -144,7 +145,7 @@ export function AnimatedEventCard({
     <Tooltip>
       <TooltipTrigger asChild>
         <div
-          className="group relative h-24 shrink-0 overflow-hidden rounded-sm md:rounded-lg 4k:h-32"
+          className="group relative h-24 shrink-0 overflow-hidden rounded-xl bg-secondary 4k:h-32"
           style={{
             aspectRatio: alertVideos ? aspectRatio : undefined,
           }}
@@ -181,7 +182,16 @@ export function AnimatedEventCard({
           </Tooltip>
           {previews != undefined && alertVideosLoaded && (
             <div
-              className="size-full cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label={`${resolveCameraName(config, event.camera)} · ${tooltipText}`}
+              className="size-full cursor-pointer rounded-xl focus-visible:ring-2 focus-visible:ring-selected focus-visible:ring-inset"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpenReview();
+                }
+              }}
               onClick={onOpenReview}
               onAuxClick={(e) => {
                 if (e.button === 1) {
@@ -245,13 +255,14 @@ export function AnimatedEventCard({
               )}
             </div>
           )}
-          {isLoaded && (
-            <div className="absolute inset-x-0 bottom-0 h-6 rounded-sm bg-linear-to-t from-slate-900/50 to-transparent">
-              <div className="absolute bottom-0 left-1 w-full text-xs text-white">
-                <TimeAgo time={event.start_time * 1000} dense />
-              </div>
-            </div>
-          )}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-between gap-1 bg-linear-to-t from-black/85 to-transparent px-2 pt-6 pb-1.5 text-xs text-white">
+            <span className="truncate font-medium smart-capitalize">
+              {resolveCameraName(config, event.camera)}
+            </span>
+            <span className="shrink-0">
+              <TimeAgo time={event.start_time * 1000} dense />
+            </span>
+          </div>
           {!isLoaded && (
             <Skeleton
               style={{

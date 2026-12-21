@@ -1,3 +1,4 @@
+import { resolveCameraName } from "@/hooks/use-camera-friendly-name";
 import {
   useAudioLiveTranscription,
   useAudioState,
@@ -72,6 +73,7 @@ import {
   LuEarOff,
   LuExternalLink,
   LuHistory,
+  LuClapperboard,
   LuInfo,
   LuPictureInPicture,
   LuPower,
@@ -696,7 +698,7 @@ export default function LiveCameraView({
           className={
             fullscreen
               ? `absolute top-1 right-32 z-40 ${isMobile ? "landscape:top-auto landscape:right-auto landscape:bottom-1 landscape:left-2" : ""}`
-              : `flex h-12 w-full flex-row items-center justify-between ${isMobile ? "landscape:h-full landscape:w-12 landscape:flex-col" : ""}`
+              : `mb-2 flex min-h-12 w-full flex-row items-center justify-between gap-2 border-b border-secondary-highlight pb-2 ${isMobile ? "landscape:h-full landscape:w-12 landscape:flex-col" : ""}`
           }
         >
           {!fullscreen ? (
@@ -740,9 +742,28 @@ export default function LiveCameraView({
                   </div>
                 )}
               </Button>
+              {isDesktop && (
+                <Button
+                  asChild
+                  size="sm"
+                  className="hidden gap-2 rounded-lg lg:flex"
+                >
+                  <Link
+                    to={`/review?cameras=${encodeURIComponent(camera.name)}`}
+                  >
+                    <LuClapperboard className="size-4" />
+                    {t("menu.review", { ns: "common" })}
+                  </Link>
+                </Button>
+              )}
             </div>
           ) : (
             <div />
+          )}
+          {!fullscreen && isDesktop && (
+            <h1 className="hidden min-w-0 truncate px-3 text-lg font-semibold tracking-tight smart-capitalize xl:block">
+              {resolveCameraName(config, camera)}
+            </h1>
           )}
           <div
             className={`flex flex-row items-center gap-2 *:rounded-lg ${isMobile ? "landscape:flex-col" : ""}`}

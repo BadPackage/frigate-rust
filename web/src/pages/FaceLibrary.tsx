@@ -1,3 +1,18 @@
+import {
+  LuChevronDown,
+  LuFolderCheck,
+  LuHistory,
+  LuImagePlus,
+  LuPencil,
+  LuRefreshCw,
+  LuScanFace,
+  LuSearch,
+  LuTrash2,
+  LuUsersRound,
+} from "react-icons/lu";
+import ViewHeading from "@/components/ViewHeading";
+import { Input } from "@/components/ui/input";
+import { baseUrl } from "@/api/baseUrl";
 import AddFaceIcon from "@/components/icons/AddFaceIcon";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { EmptyCard } from "@/components/card/EmptyCard";
@@ -39,7 +54,7 @@ import {
 } from "@/components/ui/tooltip";
 import useKeyboardListener from "@/hooks/use-keyboard-listener";
 import useOptimisticState from "@/hooks/use-optimistic-state";
-import { cn } from "@/lib/utils";
+
 import { Event } from "@/types/event";
 import { FaceLibraryData } from "@/types/face";
 import { FrigateConfig } from "@/types/frigateConfig";
@@ -55,14 +70,6 @@ import {
 } from "react";
 import { isDesktop, isMobileOnly } from "react-device-detect";
 import { Trans, useTranslation } from "react-i18next";
-import {
-  LuFolderCheck,
-  LuImagePlus,
-  LuPencil,
-  LuRefreshCw,
-  LuScanFace,
-  LuTrash2,
-} from "react-icons/lu";
 import { toast } from "sonner";
 import useSWR from "swr";
 import {
@@ -73,6 +80,9 @@ import {
   ClassificationItemData,
   ClassifiedEvent,
 } from "@/types/classification";
+
+const faceGridClass =
+  "scrollbar-container grid h-full grid-cols-2 content-start gap-3 overflow-y-auto p-1 sm:grid-cols-[repeat(auto-fill,minmax(156px,1fr))] md:gap-4";
 
 export default function FaceLibrary() {
   const { t } = useTranslation(["views/faceLibrary"]);
@@ -99,7 +109,7 @@ export default function FaceLibrary() {
     [faceData],
   );
   const faceImages = useMemo<string[]>(
-    () => (pageToggle && faceData ? faceData[pageToggle] : []),
+    () => (pageToggle && faceData ? (faceData[pageToggle] ?? []) : []),
     [pageToggle, faceData],
   );
 
@@ -377,7 +387,7 @@ export default function FaceLibrary() {
   }
 
   return (
-    <div className="flex size-full flex-col p-2">
+    <div className="flex size-full flex-col gap-3 p-3 md:gap-4 md:p-5">
       <Toaster />
 
       <AlertDialog
@@ -429,19 +439,15 @@ export default function FaceLibrary() {
         onFinish={refreshFaces}
       />
 
-      <div className="relative mb-2 flex h-11 w-full items-center justify-between">
-        <LibrarySelector
-          pageToggle={pageToggle}
-          faceData={faceData}
-          faces={faces}
-          trainImages={trainImages}
-          setPageToggle={setPageToggle}
-          onDelete={onDelete}
-          onRename={onRename}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <ViewHeading
+          icon={LuScanFace}
+          title={t("menu.faceLibrary", { ns: "common" })}
         />
+
         {selectedFaces?.length > 0 ? (
-          <div className="flex items-center justify-center gap-2">
-            <div className="mx-1 flex w-auto items-center justify-center text-sm text-muted-foreground">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center text-sm text-muted-foreground">
               <div className="p-1">
                 {t("selected", {
                   ns: "views/events",
@@ -449,20 +455,22 @@ export default function FaceLibrary() {
                 })}
               </div>
               <div className="p-1">{"|"}</div>
-              <div
-                className="cursor-pointer p-2 text-primary hover:rounded-lg hover:bg-secondary"
+              <Button
+                size="sm"
+                variant="ghost"
                 onClick={() => setSelectedFaces([])}
               >
                 {t("button.unselect", { ns: "common" })}
-              </div>
+              </Button>
               {selectedFaces.length <
                 (pageToggle === "train"
                   ? trainImages.length
                   : faceImages.length) && (
                 <>
                   <div className="p-1">{"|"}</div>
-                  <div
-                    className="cursor-pointer p-2 text-primary hover:rounded-lg hover:bg-secondary"
+                  <Button
+                    size="sm"
+                    variant="ghost"
                     onClick={() =>
                       setSelectedFaces([
                         ...(pageToggle === "train" ? trainImages : faceImages),
@@ -470,7 +478,7 @@ export default function FaceLibrary() {
                     }
                   >
                     {t("select_all", { ns: "views/events" })}
-                  </div>
+                  </Button>
                 </>
               )}
             </div>
@@ -485,7 +493,15 @@ export default function FaceLibrary() {
               }
               onTrainAttempt={onBulkTrain}
             >
-              <Button className="flex gap-2">
+              <Button
+                variant="select"
+                aria-label={
+                  pageToggle === "train"
+                    ? t("button.trainFaces")
+                    : t("button.reclassifyFaces")
+                }
+                className="flex gap-2"
+              >
                 <AddFaceIcon className="size-7 rounded-md p-1 text-secondary-foreground" />
                 {isDesktop &&
                   (pageToggle == "train"
@@ -495,6 +511,7 @@ export default function FaceLibrary() {
             </FaceSelectionDialog>
             <Button
               className="flex gap-2"
+              aria-label={t("button.deleteFaceAttempts")}
               onClick={() =>
                 setDeleteDialogOpen({ name: pageToggle, ids: selectedFaces })
               }
@@ -504,13 +521,22 @@ export default function FaceLibrary() {
             </Button>
           </div>
         ) : (
-          <div className="flex items-center justify-center gap-2">
-            <Button className="flex gap-2" onClick={() => setAddFace(true)}>
-              <LuScanFace className="size-7 rounded-md p-1 text-secondary-foreground" />
+          <div className="flex max-w-full flex-wrap items-center gap-2">
+            <Button
+              variant="select"
+              aria-label={t("button.addFace")}
+              className="flex gap-2"
+              onClick={() => setAddFace(true)}
+            >
+              <LuScanFace className="size-5" />
               {isDesktop && t("button.addFace")}
             </Button>
             {pageToggle != "train" && (
-              <Button className="flex gap-2" onClick={() => setUpload(true)}>
+              <Button
+                aria-label={t("button.uploadImage")}
+                className="flex gap-2"
+                onClick={() => setUpload(true)}
+              >
                 <LuImagePlus className="size-7 rounded-md p-1 text-secondary-foreground" />
                 {isDesktop && t("button.uploadImage")}
               </Button>
@@ -518,39 +544,151 @@ export default function FaceLibrary() {
           </div>
         )}
       </div>
-      {pageToggle && faceImages?.length === 0 && pageToggle !== "train" ? (
-        <div className="absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center text-center">
-          <LuFolderCheck className="size-16" />
-          {t("nofaces")}
-        </div>
-      ) : (
-        pageToggle &&
-        (pageToggle == "train" ? (
-          <TrainingGrid
-            config={config}
-            contentRef={contentRef}
-            attemptImages={trainImages}
-            faceNames={faces}
-            selectedFaces={selectedFaces}
-            isLoading={faceData === undefined}
-            onClickFaces={onClickFaces}
-            onAddFace={() => setAddFace(true)}
-            onRefresh={refreshFaces}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row lg:gap-5">
+        {faces.length > 0 && faceData && (
+          <CollectionBrowser
+            faces={faces}
+            data={faceData}
+            current={pageToggle}
+            onSelect={setPageToggle}
           />
-        ) : (
-          <FaceGrid
-            contentRef={contentRef}
-            faceImages={faceImages}
-            faceNames={faces}
-            pageToggle={pageToggle}
-            selectedFaces={selectedFaces}
-            onClickFaces={onClickFaces}
-            onDelete={onDelete}
-            onReclassify={onReclassify}
-          />
-        ))
-      )}
+        )}
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+          <div className="flex items-center justify-between border-b border-secondary-highlight pb-2">
+            <LibrarySelector
+              pageToggle={pageToggle}
+              faceData={faceData}
+              faces={faces}
+              trainImages={trainImages}
+              setPageToggle={setPageToggle}
+              onDelete={onDelete}
+              onRename={onRename}
+            />
+
+            {faceImages.length > 0 && !selectedFaces.length && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setSelectedFaces([...faceImages])}
+              >
+                {t("select_all", { ns: "views/events" })}
+              </Button>
+            )}
+          </div>
+          <div key={pageToggle} className="relative min-h-0 flex-1">
+            {pageToggle === "train" ? (
+              <TrainingGrid
+                config={config}
+                contentRef={contentRef}
+                attemptImages={trainImages}
+                faceNames={faces}
+                selectedFaces={selectedFaces}
+                isLoading={faceData === undefined}
+                onClickFaces={onClickFaces}
+                onAddFace={() => setAddFace(true)}
+                onRefresh={refreshFaces}
+              />
+            ) : (
+              <FaceGrid
+                contentRef={contentRef}
+                faceImages={faceImages}
+                faceNames={faces}
+                pageToggle={pageToggle}
+                selectedFaces={selectedFaces}
+                onClickFaces={onClickFaces}
+                onDelete={onDelete}
+                onReclassify={onReclassify}
+              />
+            )}
+          </div>
+        </section>
+      </div>
     </div>
+  );
+}
+
+function CollectionBrowser({
+  faces,
+  data,
+  current,
+  onSelect,
+}: {
+  faces: string[];
+  data: FaceLibraryData;
+  current: string;
+  onSelect: (name: string) => void;
+}) {
+  const { t } = useTranslation(["views/faceLibrary"]);
+  const [query, setQuery] = useState("");
+  const matches = faces.filter((name) =>
+    name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  );
+  return (
+    <nav
+      aria-label={t("collections")}
+      className="flex shrink-0 flex-col gap-2 rounded-2xl border border-secondary-highlight bg-background_alt p-2 lg:min-h-0 lg:w-64 lg:p-3"
+    >
+      <div className="hidden items-center gap-2 px-1 py-2 text-sm font-medium lg:flex">
+        <LuUsersRound className="size-4" />
+        {t("collections")}
+        <span className="ml-auto text-muted-foreground">{faces.length}</span>
+      </div>
+      {(faces.length > 4 || query) && (
+        <div className="relative">
+          <LuSearch className="absolute top-3 left-3 size-4 text-muted-foreground" />
+          <Input
+            type="search"
+            className="rounded-xl pl-9"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label={t("search")}
+            placeholder={t("search")}
+          />
+        </div>
+      )}
+      <div className="scrollbar-container flex gap-1 overflow-x-auto lg:flex-col lg:overflow-y-auto">
+        {["train", ...matches].map((name) => {
+          const recent = name === "train";
+          const portrait = data[name]?.[0];
+          return (
+            <Button
+              key={name}
+              variant="ghost"
+              aria-pressed={name === current}
+              onClick={() => onSelect(name)}
+              className="h-12 max-w-48 shrink-0 justify-start gap-2 rounded-xl px-2 text-primary aria-pressed:bg-selected/15 lg:max-w-full"
+            >
+              {recent ? (
+                <LuHistory className="size-8 shrink-0 p-1.5 text-selected" />
+              ) : portrait ? (
+                <img
+                  loading="lazy"
+                  alt=""
+                  className="size-8 shrink-0 rounded-full bg-secondary object-cover"
+                  src={`${baseUrl}clips/faces/${encodeURIComponent(name)}/${encodeURIComponent(portrait)}`}
+                />
+              ) : (
+                <LuScanFace className="size-8 shrink-0 p-1" />
+              )}
+              <span className="truncate smart-capitalize">
+                {recent ? t("train.titleShort") : name}
+              </span>
+              <span className="ml-auto rounded-md bg-background px-1.5 py-0.5 text-xs tabular-nums">
+                {data[name]?.length ?? 0}
+              </span>
+            </Button>
+          );
+        })}
+        {!matches.length && (
+          <span
+            role="status"
+            className="self-center p-2 text-sm text-muted-foreground"
+          >
+            {t("noMatches")}
+          </span>
+        )}
+      </div>
+    </nav>
   );
 }
 
@@ -655,11 +793,12 @@ function LibrarySelector({
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button className="flex justify-between smart-capitalize">
-            {pageTitle}
+          <Button className="max-w-[65%] gap-2 rounded-xl smart-capitalize">
+            <span className="truncate">{pageTitle}</span>
             <span className="ml-2 text-primary-variant">
               ({(pageToggle && faceData?.[pageToggle]?.length) || 0})
             </span>
+            <LuChevronDown className="size-4 shrink-0" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -817,10 +956,9 @@ function TrainingGrid({
     [faceGroups],
   );
 
-  const { data: events } = useSWR<Event[]>([
-    "event_ids",
-    { ids: eventIdsQuery },
-  ]);
+  const { data: events } = useSWR<Event[]>(
+    eventIdsQuery ? ["event_ids", { ids: eventIdsQuery }] : null,
+  );
 
   if (attemptImages.length == 0) {
     if (isLoading) {
@@ -843,20 +981,15 @@ function TrainingGrid({
     }
 
     return (
-      <div className="absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center text-center">
-        <LuFolderCheck className="size-16" />
+      <div className="flex h-full flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-secondary-highlight p-4 text-center text-sm text-muted-foreground">
+        <LuFolderCheck className="size-12 rounded-2xl bg-selected/10 p-2.5 text-selected" />
         {t("train.empty")}
       </div>
     );
   }
 
   return (
-    <div
-      ref={contentRef}
-      className={cn(
-        "scrollbar-container grid grid-cols-2 gap-3 overflow-y-scroll p-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 2xl:grid-cols-10 3xl:grid-cols-12",
-      )}
-    >
+    <div ref={contentRef} className={faceGridClass}>
       {Object.entries(faceGroups).map(([key, group]) => {
         const event = events?.find((ev) => ev.id == key);
         return (
@@ -1104,26 +1237,21 @@ function FaceGrid({
   const { t } = useTranslation(["views/faceLibrary"]);
 
   const sortedFaces = useMemo(
-    () => (faceImages || []).sort().reverse(),
+    () => [...faceImages].sort().reverse(),
     [faceImages],
   );
 
   if (sortedFaces.length === 0) {
     return (
-      <div className="absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center text-center">
-        <LuFolderCheck className="size-16" />
+      <div className="flex h-full flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-secondary-highlight p-4 text-center text-sm text-muted-foreground">
+        <LuFolderCheck className="size-12 rounded-2xl bg-selected/10 p-2.5 text-selected" />
         {t("nofaces")}
       </div>
     );
   }
 
   return (
-    <div
-      ref={contentRef}
-      className={cn(
-        "scrollbar-container grid grid-cols-2 gap-2 overflow-y-scroll p-1 md:grid-cols-4 xl:grid-cols-8 2xl:grid-cols-10 3xl:grid-cols-12",
-      )}
-    >
+    <div ref={contentRef} className={faceGridClass}>
       {sortedFaces.map((image: string) => (
         <div key={image} className="aspect-square w-full">
           <ClassificationCard

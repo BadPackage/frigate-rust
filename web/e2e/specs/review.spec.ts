@@ -80,7 +80,7 @@ test.describe("Review — filters (desktop) @critical", () => {
     await expect(review.camerasFilterTrigger).toBeVisible({ timeout: 5_000 });
     await review.camerasFilterTrigger.click();
     await expect(review.filterOverlay).toBeVisible({ timeout: 3_000 });
-    await expect(frigateApp.page.getByText("Front Door")).toBeVisible();
+    await expect(review.filterOverlay.getByText("Front Door")).toBeVisible();
   });
 
   test("closing the Cameras popover with Escape leaves body interactive", async ({
@@ -264,6 +264,19 @@ test.describe("Review select all @high @mobile", () => {
         },
       }),
     );
+  });
+
+  test("card opens its camera live and back returns to review", async ({
+    frigateApp,
+  }) => {
+    await frigateApp.goto("/review");
+    const page = frigateApp.page;
+    const card = page.locator(".review-item").first();
+    await expect(card.getByText("20s")).toBeVisible();
+    await card.getByRole("link", { name: /Front Door Live/i }).click();
+    await expect(page).toHaveURL(/\/#front_door$/);
+    await page.goBack();
+    await expect(card).toBeVisible();
   });
 
   test("mobile action group selects every review item", async ({

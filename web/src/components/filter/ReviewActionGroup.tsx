@@ -144,7 +144,7 @@ export default function ReviewActionGroup({
         </AlertDialogContent>
       </AlertDialog>
 
-      <div className="absolute inset-x-2 inset-y-0 flex items-center justify-between gap-2 bg-background py-2 md:left-auto">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl bg-background_alt p-1">
         <div className="mx-1 flex items-center justify-center text-sm text-muted-foreground">
           <div className="p-1">
             {t("selected", {
@@ -153,21 +153,15 @@ export default function ReviewActionGroup({
             })}
           </div>
           <div className="p-1">{"|"}</div>
-          <div
-            className="cursor-pointer p-2 text-primary hover:rounded-lg hover:bg-secondary"
-            onClick={onClearSelected}
-          >
+          <Button size="sm" variant="ghost" onClick={onClearSelected}>
             {t("button.unselect", { ns: "common" })}
-          </div>
+          </Button>
           {isMobile && selectedReviews.length < totalItems && (
             <>
               <div className="p-1">{"|"}</div>
-              <div
-                className="cursor-pointer p-2 text-primary hover:rounded-lg hover:bg-secondary"
-                onClick={onSelectAllReviews}
-              >
+              <Button size="sm" variant="ghost" onClick={onSelectAllReviews}>
                 {t("select_all", { ns: "views/events" })}
-              </div>
+              </Button>
             </>
           )}
         </div>

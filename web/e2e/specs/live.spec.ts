@@ -306,3 +306,30 @@ test.describe("Live camera groups @medium", () => {
     await expect(group.locator("svg")).toBeVisible({ timeout: 10_000 });
   });
 });
+
+test("dashboard switches between grid and list and opens review @high", async ({
+  frigateApp,
+}) => {
+  await frigateApp.goto("/");
+  const page = frigateApp.page;
+  const header = page
+    .locator("header")
+    .filter({ has: page.getByRole("button", { name: "Grid view" }) });
+  const grid = header.getByRole("button", { name: "Grid view" });
+  const list = header.getByRole("button", { name: "List view" });
+  await grid.click();
+  await expect(grid).toHaveAttribute("aria-pressed", "true");
+  const first = page.locator("[data-camera]").first();
+  const second = page.locator("[data-camera]").nth(1);
+  await expect(second).toBeVisible();
+  expect((await second.boundingBox())!.x).toBeGreaterThan(
+    (await first.boundingBox())!.x,
+  );
+  await list.click();
+  await expect(list).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => (await second.boundingBox())!.x)
+    .toBe((await first.boundingBox())!.x);
+  await header.getByRole("link", { name: "Review" }).click();
+  await expect(page).toHaveURL(/\/review/);
+});

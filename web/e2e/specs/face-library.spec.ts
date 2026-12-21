@@ -570,3 +570,26 @@ test.describe("Face Library — mobile @high @mobile", () => {
     await expectBodyInteractive(frigateApp.page);
   });
 });
+
+test("collection search and bulk selection stay scoped to the current person @high", async ({
+  frigateApp,
+}) => {
+  await frigateApp.installDefaults({
+    faces: { ...basicFacesMock(), david: [], elena: [] },
+  });
+  await frigateApp.goto("/faces");
+  const page = frigateApp.page;
+  const browser = page.getByRole("navigation", { name: "Collections" });
+  const search = browser.getByRole("searchbox");
+  await search.fill("ALi");
+  await expect(browser.getByRole("button", { name: /bob/i })).toHaveCount(0);
+  await browser.getByRole("button", { name: /alice/i }).click();
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  await expect(page.getByText("2 selected")).toBeVisible();
+  await search.clear();
+  await browser.getByRole("button", { name: /bob/i }).click();
+  await expect(page.getByText("2 selected")).toHaveCount(0);
+  await expect(
+    page.locator('section img[src*="clips/faces/bob/"]'),
+  ).toHaveCount(1);
+});
