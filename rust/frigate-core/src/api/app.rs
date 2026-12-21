@@ -12,6 +12,8 @@ use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::bookkeeping::stats_store::Tier;
+
 use super::auth::{
     get_allowed_cameras_for_filter, random_hex, require_authenticated, require_role,
 };
@@ -142,6 +144,7 @@ async fn stats(State(state): State<ApiState>, headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct StatsHistoryQuery {
     keys: Option<String>,
+    range: Option<String>,
 }
 
 async fn stats_history(
@@ -160,11 +163,24 @@ async fn stats_history(
             .map(String::from)
             .collect()
     });
-    let hist = state
-        .bookkeeping
-        .stats()
-        .map(|s| s.get_stats_history(keys.as_deref()))
-        .unwrap_or_default();
+    let tier = match q.range.as_deref() {
+        None => None,
+        Some(range) => match Tier::from_range(range) {
+            Some(tier) => Some(tier),
+            None => return json_error(StatusCode::BAD_REQUEST, "Invalid stats range"),
+        },
+    };
+    let Some(stats) = state.bookkeeping.stats() else {
+        return Json(Vec::<Value>::new()).into_response();
+    };
+    let hist = match tier {
+        None => stats.get_stats_history(keys.as_deref()),
+        Some(tier) => {
+            tokio::task::spawn_blocking(move || stats.get_long_term_history(tier, keys.as_deref()))
+                .await
+                .unwrap_or_default()
+        }
+    };
     Json(hist).into_response()
 }
 

@@ -9,7 +9,19 @@ import { Toaster } from "@/components/ui/sonner";
 import { DEFAULT_NOTICE_FILTER } from "@/types/health";
 import { logTypes } from "@/types/log";
 import { cn } from "@/lib/utils";
-import { useSystemStats } from "@/views/system/use-system-stats";
+import {
+  hasStatsHistory,
+  statsRanges,
+  type StatsRange,
+  useSystemStats,
+} from "@/views/system/use-system-stats";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 const Health = lazy(() => import("@/views/system/HealthMetrics"));
 const General = lazy(() => import("@/views/system/GeneralMetrics"));
@@ -22,11 +34,12 @@ export default function System() {
   const { t } = useTranslation(["views/system"]);
   const { pathname, hash } = useLocation();
   const [noticeFilter, setNoticeFilter] = useState(DEFAULT_NOTICE_FILTER);
+  const [range, setRange] = useState<StatsRange>("live");
   const sidePanel = useSidePanel();
   const { visible, current: section = "health" } = useSystemSections();
   const active = useRef<HTMLAnchorElement>(null);
   const service = logTypes.find((id) => hash === "#" + id) ?? "frigate";
-  const { snapshot, statsHistory } = useSystemStats(section);
+  const { snapshot, statsHistory } = useSystemStats(section, range);
   const lastUpdated =
     section === "storage"
       ? snapshot?.service.last_updated
@@ -69,11 +82,34 @@ export default function System() {
             onFilterChange={setNoticeFilter}
           />
         ) : (
-          section !== "logs" &&
-          !!lastUpdated && (
-            <div className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-              {isDesktop && t("lastRefreshed")}{" "}
-              <TimeAgo time={lastUpdated * 1000} dense />
+          section !== "logs" && (
+            <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+              {!!lastUpdated && (
+                <div className="flex items-center gap-1">
+                  {isDesktop && t("lastRefreshed")}{" "}
+                  <TimeAgo time={lastUpdated * 1000} dense />
+                </div>
+              )}
+              {hasStatsHistory(section) && (
+                <Select
+                  value={range}
+                  onValueChange={(value) => setRange(value as StatsRange)}
+                >
+                  <SelectTrigger
+                    aria-label={t("range.label")}
+                    className="h-8 w-auto gap-2 text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {statsRanges.map((id) => (
+                      <SelectItem key={id} value={id}>
+                        {t("range." + id)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
           )
         )}

@@ -14,6 +14,13 @@
   },
   "title": "System",
   "metrics": "System metrics",
+  "range": {
+    "label": "Time range",
+    "live": "20 minutes",
+    "day": "24 hours",
+    "week": "7 days",
+    "month": "30 days"
+  },
   "signedScale": "{{min}} to {{max}}{{unit}}",
   "scale": "0 to {{value}}{{unit}}",
   "showAllTabs": "Show all tabs",

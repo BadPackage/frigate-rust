@@ -325,3 +325,19 @@ test("System reports detector latency, queue pressure and allocated VRAM @medium
   await expect(page.getByText("1089.5 MiB", { exact: true })).toBeVisible();
   await expect(page.getByText("5%", { exact: true })).toHaveCount(0);
 });
+
+test("System charts load the selected long-term range @medium", async ({
+  frigateApp,
+}) => {
+  const { page } = frigateApp;
+  await frigateApp.goto("/system#general");
+  const request = page.waitForRequest(
+    (req) =>
+      req.url().includes("/api/stats/history") &&
+      new URL(req.url()).searchParams.get("range") === "week",
+  );
+  await page.getByRole("combobox", { name: "Time range" }).click();
+  await page.getByRole("option", { name: "7 days" }).click();
+  await request;
+  await expect(page.getByText("75.5ms", { exact: true })).toBeVisible();
+});

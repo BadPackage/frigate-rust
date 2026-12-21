@@ -42,18 +42,23 @@ export function SystemGraph({
   const [cursor, setCursor] = useState<number>();
   const count = updateTimes.length;
   const index = Math.min(cursor ?? count - 1, count - 1);
+  const showDate = updateTimes[count - 1] - updateTimes[0] > 43200;
   const time = (i: number) =>
     updateTimes[i]
       ? formatUnixTimestampToDateTime(updateTimes[i], {
           timezone: config?.ui.timezone,
           locale,
-          date_format: showSeconds
-            ? t(`time.formattedTimestampHourMinuteSecond.${timeFormat}`, {
+          date_format: showDate
+            ? t(`time.formattedTimestampMonthDayHourMinute.${timeFormat}`, {
                 ns: "common",
               })
-            : t(`time.formattedTimestampHourMinute.${timeFormat}`, {
-                ns: "common",
-              }),
+            : showSeconds
+              ? t(`time.formattedTimestampHourMinuteSecond.${timeFormat}`, {
+                  ns: "common",
+                })
+              : t(`time.formattedTimestampHourMinute.${timeFormat}`, {
+                  ns: "common",
+                }),
         })
       : "";
   const series = data.map(({ name: label, data: points }, i) => ({

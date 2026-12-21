@@ -14,14 +14,24 @@ const historyKeys: Record<string, string> = {
   enrichments: "embeddings,service.last_updated",
 };
 
-export function useSystemStats(section: string) {
+export const statsRanges = ["live", "day", "week", "month"] as const;
+export type StatsRange = (typeof statsRanges)[number];
+
+export const hasStatsHistory = (section: string) => section in historyKeys;
+
+export function useSystemStats(section: string, range: StatsRange) {
   const { data: snapshot } = useSWR<FrigateStats>("stats", {
     revalidateOnFocus: false,
   });
   const keys = historyKeys[section];
   const { data: history } = useSWR<FrigateStats[]>(
-    keys ? ["stats/history", { keys }] : null,
-    { revalidateOnFocus: false },
+    keys
+      ? ["stats/history", range === "live" ? { keys } : { keys, range }]
+      : null,
+    {
+      revalidateOnFocus: false,
+      refreshInterval: range === "live" ? 0 : 300_000,
+    },
   );
   const latest = useFrigateStats();
   const [live, setLive] = useState<FrigateStats[]>([]);
@@ -37,6 +47,7 @@ export function useSystemStats(section: string) {
   // Show the current sample while the selected section's history loads.
   const statsHistory = useMemo(() => {
     const samples = Array.isArray(history) ? [...history] : [];
+    if (range !== "live" && samples.length) return samples;
     for (const sample of [snapshot, ...live]) {
       if (
         sample &&
@@ -46,6 +57,6 @@ export function useSystemStats(section: string) {
         samples.push(sample);
     }
     return samples.slice(-historyLimit);
-  }, [history, snapshot, live]);
+  }, [history, snapshot, live, range]);
   return { snapshot, statsHistory };
 }

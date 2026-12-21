@@ -4,6 +4,7 @@ pub mod record_cleanup;
 pub mod recordings;
 pub mod review;
 pub mod stats;
+pub mod stats_store;
 pub mod storage;
 pub mod timeline;
 

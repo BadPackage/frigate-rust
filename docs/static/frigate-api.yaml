@@ -2663,6 +2663,17 @@ paths:
           schema:
             type: string
             title: Keys
+        - name: range
+          in: query
+          required: false
+          description: Long-term averages to return instead of the last 20 minutes.
+          schema:
+            type: string
+            enum:
+              - day
+              - week
+              - month
+            title: Range
       responses:
         '200':
           description: Successful Response
