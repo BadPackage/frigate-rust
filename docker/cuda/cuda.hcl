@@ -45,12 +45,6 @@ target rootfs {
   inherits = ["_build_args"]
 }
 
-target devcontainer {
-  dockerfile = "docker/main/Dockerfile"
-  platforms = ["linux/amd64"]
-  target = "devcontainer"
-}
-
 target "cuda" {
   dockerfile = "docker/cuda/Dockerfile.${ARCH}"
   context = "."
@@ -63,16 +57,4 @@ target "cuda" {
   }
   target = "frigate-cuda"
   inherits = ["_build_args"]
-}
-
-target "devcontainer-cuda" {
-  dockerfile = "docker/cuda/Dockerfile.amd64"
-  context = "."
-  contexts = {
-    uv = "target:uv",
-    wget = "target:wget",
-    devcontainer = "target:devcontainer"
-  }
-  platforms = ["linux/amd64"]
-  target = "devcontainer-cuda"
 }

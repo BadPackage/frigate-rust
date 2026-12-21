@@ -36,7 +36,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<u8> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let dev = match args.first().map(String::as_str) {
+    match args.first().map(String::as_str) {
         Some("healthcheck") => {
             if !Path::new(STOPPING).exists() {
                 let mut stream = std::net::TcpStream::connect("127.0.0.1:5000")?;
@@ -52,10 +52,9 @@ fn run() -> Result<u8> {
         }
         Some("fix-ownership") => return permissions::cli(&args[1..]).map(|_| 0),
         Some("init-devices") => return permissions::Identity::load()?.devices().map(|_| 0),
-        Some("dev") => true,
         Some(_) => return Err("unknown frigate-init command".into()),
-        None => false,
-    };
+        None => {}
+    }
     // Caught dispositions reset to default across exec.
     unsafe {
         for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGQUIT] {
@@ -69,14 +68,9 @@ fn run() -> Result<u8> {
     }
     let _ = fs::remove_file(STOPPING);
     let identity = permissions::Identity::load()?;
-    if dev {
-        // The development mounts belong to the editor user.
-        fs::create_dir_all("/tmp/cache")?;
-    } else {
-        identity.devices()?;
-        migration::prepare()?;
-        identity.prepare()?;
-    }
+    identity.devices()?;
+    migration::prepare()?;
+    identity.prepare()?;
     // A restart can leave the control socket in the writable container layer.
     // Only remove the known socket, never recursively delete a mounted tree.
     let control = Path::new(CONTROL).parent().unwrap();
@@ -121,14 +115,11 @@ fn run() -> Result<u8> {
             let _ = fs::remove_file(CONTROL);
             spawn_http(&identity, &settings, false, &mut logs, &mut servers)
         };
-        if dev {
-            return supervise(pid, None, &mut restart);
-        }
         let mut core = Command::new("/usr/local/bin/frigate-core");
         identity.configure(&mut core, "frigate");
         let (daemon, core_log) = start(core, "frigate", true)?;
         let core = daemon.id() as i32;
-        let result = supervise(pid, Some(core), &mut restart);
+        let result = supervise(pid, core, &mut restart);
         logs.push(core_log);
         result
     })();
@@ -281,10 +272,10 @@ fn transient(status: i32) -> bool {
 
 fn supervise(
     mut http: i32,
-    core: Option<i32>,
+    core: i32,
     restart: &mut dyn FnMut() -> Result<Option<i32>>,
 ) -> Result<u8> {
-    let mut running = [core.unwrap_or_default(), http];
+    let mut running = [core, http];
     let mut code = 0;
     let mut deadline = None;
     let mut target = 0;
@@ -342,7 +333,7 @@ fn supervise(
             }
             continue;
         }
-        if STOP.load(Ordering::Relaxed) || running[1] == 0 || (core.is_some() && running[0] == 0) {
+        if STOP.load(Ordering::Relaxed) || running[1] == 0 || running[0] == 0 {
             let next = if running[0] != 0 {
                 running[0]
             } else {
@@ -356,9 +347,8 @@ fn supervise(
                 // Keep HTTP and its camera sessions available while core flushes recordings.
                 unsafe { libc::kill(next, libc::SIGTERM) };
                 target = next;
-                deadline = Some(
-                    Instant::now() + Duration::from_secs(if Some(next) == core { 120 } else { 30 }),
-                );
+                deadline =
+                    Some(Instant::now() + Duration::from_secs(if next == core { 120 } else { 30 }));
             } else if deadline.is_some_and(|t| Instant::now() >= t) {
                 unsafe { libc::kill(-next, libc::SIGKILL) };
                 code = 137;

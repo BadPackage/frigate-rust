@@ -54,13 +54,3 @@ COPY --from=rootfs / /
 ENV FRIGATE_IMAGE_VARIANT=cuda
 ENV LD_LIBRARY_PATH=/usr/local/lib/nvidia:/usr/local/lib/onnxruntime
 ENV ORT_DYLIB_PATH=/usr/local/lib/onnxruntime/libonnxruntime.so
-
-FROM devcontainer AS devcontainer-cuda
-
-COPY --from=cuda-libs /cuda-libs/ /
-COPY --from=cuda-ort /cuda-ort/ /
-ENV ORT_DYLIB_PATH=/usr/local/lib/onnxruntime/libonnxruntime.so
-COPY docker/cuda/detector/rootfs/etc/ld.so.conf.d /etc/ld.so.conf.d
-RUN rm -rf /usr/local/lib/onnxruntime-openvino \
-    && echo "/usr/local/lib/onnxruntime" > /etc/ld.so.conf.d/onnxruntime.conf \
-    && ldconfig

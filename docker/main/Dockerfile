@@ -189,34 +189,6 @@ FROM standard-deps AS standard-runtime
 RUN --mount=type=bind,source=docker/main/assemble_runtime.sh,target=/assemble \
     bash /assemble
 
-# Frigate deps with Node.js and NPM for devcontainer
-FROM standard-deps AS devcontainer
-COPY docker/main/rootfs/labelmap/ /labelmap/
-
-ENV FRIGATE_RUN_AS_ROOT=true
-ENV DEFAULT_FFMPEG_VERSION=9.1 INCLUDED_FFMPEG_VERSIONS=9.1
-RUN apt-get update && apt-get install -y curl gnupg jq \
-    && echo /usr/lib/ffmpeg/9.1/lib > /etc/ld.so.conf.d/ffmpeg.conf && ldconfig
-
-RUN curl -SLO https://deb.nodesource.com/nsolid_setup_deb.sh && \
-    chmod 500 nsolid_setup_deb.sh && \
-    ./nsolid_setup_deb.sh 26 && \
-    apt-get install nodejs -y \
-    && rm -rf /var/lib/apt/lists/* \
-    && npm install -g npm@12
-
-WORKDIR /workspace/frigate
-
-RUN apt-get update \
-    && apt-get install make -y \
-    && rm -rf /var/lib/apt/lists/*
-
-HEALTHCHECK NONE
-
-# VS Code launches the control plane. Keep HTTP and the control socket running.
-CMD ["/usr/local/bin/frigate-init", "dev"]
-
-
 # Frigate web build
 # This should be architecture agnostic, so speed up the build on multiarch by not using QEMU.
 FROM --platform=$BUILDPLATFORM node:26 AS web-build
