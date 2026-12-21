@@ -95,5 +95,12 @@
     "crop": "Crop to filter",
     "cropAria": "Toggle cropping previews to the filtered areas",
     "cropDesc": "Zoom previews into the selected filter areas instead of showing the full frame."
+  },
+  "lanes": {
+    "title": "Timeline",
+    "hint": "Click anywhere on a camera to play its recording from that moment",
+    "jump": "Play recordings from this time",
+    "play_short": "Play",
+    "play": "Play {{camera}} recordings"
   }
 }

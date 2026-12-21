@@ -366,3 +366,22 @@ test("dashboard switches between grid and list and opens review @high", async ({
   await header.getByRole("link", { name: "Review" }).click();
   await expect(page).toHaveURL(/\/review/);
 });
+
+test("dashboard fits every camera on screen beside the activity feed @high", async ({
+  frigateApp,
+}) => {
+  test.skip(frigateApp.isMobile, "Desktop layout");
+  await frigateApp.goto("/");
+  const page = frigateApp.page;
+  const viewport = page.viewportSize()!;
+  const tiles = page.locator("[data-camera]");
+  await expect(tiles).toHaveCount(3);
+  for (let i = 0; i < 3; i++) {
+    const box = (await tiles.nth(i).boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  }
+  const feed = page.getByRole("complementary", { name: "Activity" });
+  await expect(feed).toBeVisible();
+  await page.getByRole("button", { name: "Activity" }).click();
+  await expect(feed).toBeHidden();
+});

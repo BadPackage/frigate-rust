@@ -207,6 +207,26 @@ test.describe("Review — timeline (desktop) @critical", () => {
   });
 });
 
+test("review timeline plays a camera from the clicked moment @high", async ({
+  frigateApp,
+}) => {
+  await frigateApp.goto("/review");
+  const page = frigateApp.page;
+  const panel = page.getByRole("region", { name: "Timeline" });
+  const lane = panel.getByRole("button", { name: "Play Backyard recordings" });
+  await expect(lane).toBeVisible();
+  const box = (await lane.boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
+  await expect(
+    page.getByRole("button", { name: "Watch this camera live" }),
+  ).toBeVisible();
+  if (!frigateApp.isMobile) {
+    await expect(
+      page.locator("span.font-semibold", { hasText: "Backyard" }),
+    ).toBeVisible();
+  }
+});
+
 test.describe("Review — mobile @critical @mobile", () => {
   test.skip(({ frigateApp }) => !frigateApp.isMobile, "Mobile-only");
 

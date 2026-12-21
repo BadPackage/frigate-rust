@@ -1,3 +1,5 @@
+import ActivityPanel from "@/components/timeline/ActivityPanel";
+import { resolveCameraName } from "@/hooks/use-camera-friendly-name";
 import ReviewCard from "@/components/card/ReviewCard";
 import ReviewFilterGroup from "@/components/filter/ReviewFilterGroup";
 import DebugReplayDialog from "@/components/overlay/DebugReplayDialog";
@@ -70,7 +72,11 @@ import {
 import { isCodecFamilySupported } from "@/utils/codecSupport";
 import { cn } from "@/lib/utils";
 import { useFullscreen } from "@/hooks/use-fullscreen";
-import { useTimezone } from "@/hooks/use-date-utils";
+import {
+  use24HourTime,
+  useFormattedTimestamp,
+  useTimezone,
+} from "@/hooks/use-date-utils";
 import { useTimelineZoom } from "@/hooks/use-timeline-zoom";
 import SummaryTimeline from "@/components/timeline/SummaryTimeline";
 import { useTranslation } from "react-i18next";
@@ -628,6 +634,40 @@ export function RecordingView({
     [currentTime, allowedCameras],
   );
 
+  const onLaneSelect = useCallback(
+    (cam: string, time: number) => {
+      if (cam === mainCamera) {
+        manuallySetCurrentTime(time, true);
+        return;
+      }
+      if (!allowedCameras.includes(cam)) {
+        return;
+      }
+      setIsLive(false);
+      setMainCamera(cam);
+      setFullResolution({ width: 0, height: 0 });
+      setCurrentTime(time);
+      setPlaybackStart(time);
+      if (time < currentTimeRange.after || time > currentTimeRange.before) {
+        updateSelectedSegment(time);
+      }
+    },
+    [
+      mainCamera,
+      allowedCameras,
+      currentTimeRange,
+      manuallySetCurrentTime,
+      updateSelectedSegment,
+    ],
+  );
+
+  const hour24 = use24HourTime(config);
+  const playbackLabel = useFormattedTimestamp(
+    currentTime,
+    hour24 ? "EEE, MMM d · HH:mm:ss" : "EEE, MMM d · h:mm:ss a",
+    timezone,
+  );
+
   // resolved before going live, so the players start on the stream and
   // technology they end on instead of switching once the WebRTC check is in
   const liveCameras = useMemo<CameraConfig[]>(() => {
@@ -907,6 +947,16 @@ export function RecordingView({
                 </div>
               )}
             </Button>
+            {isDesktop && (
+              <div className="mx-2 flex min-w-0 flex-col leading-tight">
+                <span className="truncate text-base font-semibold smart-capitalize">
+                  {resolveCameraName(config, mainCamera)}
+                </span>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {isLive ? t("recordings.live") : playbackLabel}
+                </span>
+              </div>
+            )}
             <Button
               className="flex items-center gap-2.5 rounded-lg"
               aria-label={
@@ -1302,6 +1352,16 @@ export function RecordingView({
                   })}
                   <div className="w-2" />
                 </div>
+              )}
+              {isDesktop && mainCameraAspect != "tall" && (
+                <ActivityPanel
+                  className="mb-2 w-full"
+                  cameras={effectiveCameras.filter((cam) => cam != "birdseye")}
+                  timeRange={timeRange}
+                  playhead={isLive ? undefined : currentTime}
+                  activeCamera={mainCamera}
+                  onSelect={onLaneSelect}
+                />
               )}
             </div>
           </div>

@@ -1,6 +1,6 @@
 import { LuVideo, LuX } from "react-icons/lu";
 import { Button } from "../ui/button";
-import { FaCompactDisc } from "react-icons/fa";
+import { LuFolderDown } from "react-icons/lu";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 
@@ -64,7 +64,7 @@ export default function SaveExportOverlay({
           disabled={isSaving}
           onClick={onSave}
         >
-          <FaCompactDisc />
+          <LuFolderDown />
           {isSaving
             ? t("export.fromTimeline.queueingExport")
             : saveLabel || t("export.fromTimeline.saveExport")}

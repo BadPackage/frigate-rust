@@ -73,7 +73,7 @@ import {
   LuEarOff,
   LuExternalLink,
   LuHistory,
-  LuClapperboard,
+  LuFilm,
   LuInfo,
   LuPictureInPicture,
   LuPower,
@@ -751,7 +751,7 @@ export default function LiveCameraView({
                   <Link
                     to={`/review?cameras=${encodeURIComponent(camera.name)}`}
                   >
-                    <LuClapperboard className="size-4" />
+                    <LuFilm className="size-4" />
                     {t("menu.review", { ns: "common" })}
                   </Link>
                 </Button>

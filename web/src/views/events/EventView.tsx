@@ -1,6 +1,6 @@
 import {
   LuActivity,
-  LuClapperboard,
+  LuFilm,
   LuFolderCheck,
   LuFolderX,
   LuVideo,
@@ -14,6 +14,7 @@ import ReviewActionGroup from "@/components/filter/ReviewActionGroup";
 import ReviewFilterGroup from "@/components/filter/ReviewFilterGroup";
 import PreviewThumbnailPlayer from "@/components/player/PreviewThumbnailPlayer";
 import EventReviewTimeline from "@/components/timeline/EventReviewTimeline";
+import ActivityPanel from "@/components/timeline/ActivityPanel";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { VolumeSlider } from "@/components/ui/slider";
@@ -338,6 +339,22 @@ export default function EventView({
   const motionPreviewsOpen =
     severity === "significant_motion" && motionPreviewsCamera != null;
 
+  const allowedCameras = useAllowedCameras();
+  const laneCameras = useMemo(
+    () =>
+      Object.values(config?.cameras ?? {})
+        .filter(
+          (cam) =>
+            !isReplayCamera(cam.name) &&
+            allowedCameras.includes(cam.name) &&
+            cam.ui?.review !== false &&
+            (!filter?.cameras || filter.cameras.includes(cam.name)),
+        )
+        .sort((a, b) => a.ui.order - b.ui.order)
+        .map((cam) => cam.name),
+    [config?.cameras, allowedCameras, filter?.cameras],
+  );
+
   useEffect(() => {
     if (severity !== "significant_motion") {
       setMotionPreviewsCamera(null);
@@ -374,7 +391,7 @@ export default function EventView({
           {selectedReviews.length === 0 ? (
             <>
               <ViewHeading
-                icon={LuClapperboard}
+                icon={LuFilm}
                 title={t("menu.review", { ns: "common" })}
               />
               <ToggleGroup
@@ -461,6 +478,18 @@ export default function EventView({
             />
           )}
         </header>
+      )}
+
+      {severity != "significant_motion" && (
+        <ActivityPanel
+          className="mx-2 mb-3 md:mx-4"
+          cameras={laneCameras}
+          timeRange={timeRange}
+          dense={isMobile}
+          onSelect={(camera, time) =>
+            onOpenRecording({ camera, startTime: time, severity })
+          }
+        />
       )}
 
       <div

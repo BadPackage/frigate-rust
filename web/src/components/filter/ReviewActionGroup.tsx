@@ -3,7 +3,7 @@ import { useCallback, useState } from "react";
 import axios from "axios";
 import { Button, buttonVariants } from "../ui/button";
 import { isDesktop, isMobile } from "react-device-detect";
-import { FaCompactDisc } from "react-icons/fa";
+import { LuFolderDown } from "react-icons/lu";
 import { HiTrash } from "react-icons/hi";
 import { ReviewSegment } from "@/types/review";
 import { MAX_BATCH_EXPORT_ITEMS } from "@/types/export";
@@ -176,7 +176,7 @@ export default function ReviewActionGroup({
                 onClearSelected();
               }}
             >
-              <FaCompactDisc className="text-secondary-foreground" />
+              <LuFolderDown className="text-secondary-foreground" />
               {isDesktop && (
                 <div className="text-primary">
                   {t("recording.button.export")}
@@ -216,7 +216,7 @@ export default function ReviewActionGroup({
                   aria-label={t("recording.button.export")}
                   size="sm"
                 >
-                  <FaCompactDisc className="text-secondary-foreground" />
+                  <LuFolderDown className="text-secondary-foreground" />
                   {isDesktop && (
                     <div className="text-primary">
                       {t("recording.button.export")}

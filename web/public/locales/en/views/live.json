@@ -3,7 +3,11 @@
     "recent": "Alerts in the last hour",
     "grid": "Grid view",
     "list": "List view",
-    "edit": "Edit layout"
+    "edit": "Edit layout",
+    "activity": "Activity",
+    "all": "All",
+    "quiet": "Nothing happened in the last 24 hours",
+    "openTimeline": "Open review timeline"
   },
   "documentTitle": {
     "default": "Live - Frigate",

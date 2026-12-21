@@ -9,7 +9,7 @@ import TimeAgo from "../dynamic/TimeAgo";
 import { useCallback, useRef, useState } from "react";
 import useImageLoaded from "@/hooks/use-image-loaded";
 import ImageLoadingIndicator from "../indicators/ImageLoadingIndicator";
-import { FaCompactDisc } from "react-icons/fa";
+import { LuFolderDown } from "react-icons/lu";
 import { FaCircleCheck } from "react-icons/fa6";
 import { HiTrash } from "react-icons/hi";
 import {
@@ -292,7 +292,7 @@ export default function ReviewCard({
                 className="flex w-full cursor-pointer items-center justify-start gap-2 p-2"
                 onClick={onExport}
               >
-                <FaCompactDisc className="text-secondary-foreground" />
+                <LuFolderDown className="text-secondary-foreground" />
                 <div className="text-primary">
                   {t("recording.button.export")}
                 </div>
@@ -367,7 +367,7 @@ export default function ReviewCard({
             className="flex w-full items-center justify-start gap-2 p-2"
             onClick={onExport}
           >
-            <FaCompactDisc className="text-secondary-foreground" />
+            <LuFolderDown className="text-secondary-foreground" />
             <div className="text-primary">{t("recording.button.export")}</div>
           </div>
           {!event.has_been_reviewed && (

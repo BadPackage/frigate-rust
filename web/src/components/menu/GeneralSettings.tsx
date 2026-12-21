@@ -77,7 +77,7 @@ import { useTranslation } from "react-i18next";
 import { supportedLanguageKeys } from "@/lib/const";
 
 import { useDocDomain } from "@/hooks/use-doc-domain";
-import { MdCategory } from "react-icons/md";
+import { PackageQuestionMark } from "lucide-react";
 
 type GeneralSettingsProps = {
   className?: string;
@@ -509,7 +509,7 @@ export default function GeneralSettings({
                       className="flex w-full items-center p-2 text-sm"
                       aria-label={t("menu.classification")}
                     >
-                      <MdCategory className="mr-2 size-4" />
+                      <PackageQuestionMark className="mr-2 size-4" />
                       <span>{t("menu.classification")}</span>
                     </MenuItem>
                   </Link>

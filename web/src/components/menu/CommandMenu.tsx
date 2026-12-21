@@ -5,7 +5,7 @@ import useSWR from "swr";
 import { isMacOs } from "react-device-detect";
 import type { IconType } from "react-icons";
 import { FaVideo } from "react-icons/fa";
-import { MdVideoLibrary } from "react-icons/md";
+import { LuFilm } from "react-icons/lu";
 import {
   LuActivity,
   LuFileCode,
@@ -189,7 +189,7 @@ export default function CommandMenu() {
         title,
         detail: t("commandMenu.camera.review"),
         terms: [camera],
-        Icon: MdVideoLibrary,
+        Icon: LuFilm,
         onRun: goTo(`/review?cameras=${encodeURIComponent(camera)}`),
       });
     }
