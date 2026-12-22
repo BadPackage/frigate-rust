@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use frigate_config::types::{ModelEntryConfig, ObjectFilterConfig};
 use frigate_config::{CameraConfig, FrigateConfig};
 use memmap2::MmapMut;
+use rusqlite::OptionalExtension;
 use serde_json::{Map, Value, json};
 
 use crate::config::CoreConfig;
@@ -90,6 +91,9 @@ fn default_attributes_map() -> BTreeMap<String, Vec<String>> {
             "usps".to_string(),
         ],
     );
+    for vehicle in ["truck", "garbage_truck", "motorcycle", "bus", "school_bus"] {
+        map.insert(vehicle.to_string(), vec!["license_plate".to_string()]);
+    }
     map
 }
 
@@ -423,7 +427,13 @@ impl InferenceSupervisor {
             cams.get(cam_name)
                 .and_then(|c| c.get("region_grid").cloned())
         });
-        let grid = existing_grid.unwrap_or_else(|| load_region_grid(db, cam_name));
+        let frame = (
+            cam.detect.width.unwrap_or(1280).max(1) as usize,
+            cam.detect.height.unwrap_or(720).max(1) as usize,
+        );
+        let grid = existing_grid.unwrap_or_else(|| {
+            load_region_grid(db, cam_name, frame, min_region_size(&runner.model))
+        });
         let cmd = build_camera_setup_command(
             cam_name,
             cam,
@@ -767,6 +777,21 @@ fn rasterize_polygons_rle(polygons: &[Vec<[f64; 2]>], width: usize, height: usiz
     runs
 }
 
+/// Runs with true outside the polygons, as object filters, autotracking and
+/// the debug view expect. Motion detection takes the opposite.
+fn kept_pixels_rle(polygons: &[Vec<[f64; 2]>], width: usize, height: usize) -> Value {
+    if polygons.is_empty() {
+        return Value::Null;
+    }
+    let mut runs = rasterize_polygons_rle(polygons, width, height);
+    if runs.first() == Some(&0) {
+        runs.remove(0);
+    } else {
+        runs.insert(0, 0);
+    }
+    json!(runs)
+}
+
 /// Load a model labelmap file (`idx label` per line, or one label per line)
 /// merged with explicit config overrides.
 fn load_merged_labelmap(model: &ResolvedModel) -> BTreeMap<String, String> {
@@ -804,28 +829,126 @@ pub fn create_empty_region_grid() -> Value {
     Value::Array(grid)
 }
 
-/// Load persisted `regions.grid` from SQLite for `cam_name`, or return an empty 8x8 grid.
-pub fn load_region_grid(db: Option<&CoreDb>, cam_name: &str) -> Value {
+/// Loads the camera's region grid and adds the objects tracked since it was
+/// last built.
+pub fn load_region_grid(
+    db: Option<&CoreDb>,
+    cam_name: &str,
+    frame: (usize, usize),
+    min_region: i64,
+) -> Value {
     let Some(db) = db else {
         return create_empty_region_grid();
     };
-    let loaded: Option<Value> = db
-        .query(|conn| {
-            let raw: Option<String> = conn
-                .query_row(
-                    "SELECT grid FROM regions WHERE camera = ?1",
-                    rusqlite::params![cam_name],
-                    |r| r.get(0),
-                )
-                .ok();
-            Ok(raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()))
-        })
-        .ok()
-        .flatten();
-    match loaded {
-        Some(Value::Array(cols)) if cols.len() == REGION_GRID_SIZE => Value::Array(cols),
-        _ => create_empty_region_grid(),
+    let result = db.query(|conn| {
+        let saved: Option<(String, f64)> = conn
+            .query_row(
+                "SELECT grid, last_update FROM regions WHERE camera = ?1",
+                rusqlite::params![cam_name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let last_update = saved.as_ref().map_or(0.0, |(_, at)| *at);
+        let mut grid = match saved.and_then(|(raw, _)| serde_json::from_str(&raw).ok()) {
+            Some(Value::Array(cols)) if cols.len() == REGION_GRID_SIZE => Value::Array(cols),
+            _ => create_empty_region_grid(),
+        };
+
+        let boxes: Vec<String> = conn
+            .prepare(
+                "SELECT data FROM timeline WHERE source = 'tracked_object' AND source_id IN (
+                     SELECT id FROM event WHERE camera = ?1 AND start_time > ?2
+                     AND (false_positive IS NULL OR false_positive = 0))
+                 ORDER BY timestamp DESC LIMIT 10000",
+            )?
+            .query_map(rusqlite::params![cam_name, last_update], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if boxes.is_empty() {
+            return Ok(grid);
+        }
+
+        for data in &boxes {
+            let Ok(data) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            let side = |i: usize| data["box"][i].as_f64();
+            if let (Some(x), Some(y), Some(w), Some(h)) = (side(0), side(1), side(2), side(3)) {
+                add_region_size(&mut grid, [x, y, w, h], frame, min_region);
+            }
+        }
+        update_region_stats(&mut grid);
+
+        conn.execute(
+            "INSERT INTO regions (camera, grid, last_update) VALUES (?1, ?2, ?3)
+             ON CONFLICT(camera) DO UPDATE SET grid = excluded.grid,
+             last_update = excluded.last_update",
+            rusqlite::params![cam_name, grid.to_string(), crate::api::state::now_ts()],
+        )?;
+        Ok(grid)
+    });
+    result.unwrap_or_else(|e| {
+        warning!("Can't build the region grid for {cam_name}: {e}");
+        create_empty_region_grid()
+    })
+}
+
+fn add_region_size(grid: &mut Value, bbox: [f64; 4], frame: (usize, usize), min_region: i64) {
+    let (width, height) = (frame.0 as f64, frame.1 as f64);
+    let [x, y, w, h] = bbox;
+    let cell = |center: f64| {
+        ((center * REGION_GRID_SIZE as f64).max(0.0) as usize).min(REGION_GRID_SIZE - 1)
+    };
+    let longest = (w * width).max(h * height);
+    let size = (((longest * 1.35 / 4.0).floor() * 4.0) as i64).max(min_region);
+    if let Some(sizes) = grid[cell(x + w / 2.0)][cell(y + h / 2.0)]["sizes"].as_array_mut() {
+        sizes.push(json!(size as f64 / width));
     }
+}
+
+fn update_region_stats(grid: &mut Value) {
+    for x in 0..REGION_GRID_SIZE {
+        for y in 0..REGION_GRID_SIZE {
+            let cell = &mut grid[x][y];
+            let sizes: Vec<f64> = cell["sizes"]
+                .as_array()
+                .map(|s| s.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            if sizes.is_empty() {
+                continue;
+            }
+            let n = sizes.len() as f64;
+            let mean = sizes.iter().sum::<f64>() / n;
+            let variance = sizes.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / n;
+            cell["x"] = json!(x);
+            cell["y"] = json!(y);
+            cell["mean"] = json!(mean);
+            cell["std_dev"] = json!(variance.sqrt());
+        }
+    }
+}
+
+fn min_region_size(model: &ResolvedModel) -> i64 {
+    match model.width.max(model.height) as i64 {
+        largest if largest < 320 => (largest + 3) / 4 * 4,
+        _ => 320,
+    }
+}
+
+fn lpr_motion_mask(cam: &CameraConfig) -> Value {
+    let width = cam.detect.width.unwrap_or(1280).max(1) as usize;
+    let height = cam.detect.height.unwrap_or(720).max(1) as usize;
+    let polygons: Vec<Vec<[f64; 2]>> = cam
+        .motion
+        .mask
+        .values()
+        .filter(|m| m.enabled)
+        .map(|m| parse_polygon_points(&m.coordinates, width, height))
+        .filter(|p| p.len() >= 3)
+        .collect();
+    if !cam.lpr.enabled || polygons.is_empty() {
+        return Value::Null;
+    }
+    json!(rasterize_polygons_rle(&polygons, width, height))
 }
 
 /// Build the `ServerConfig.embeddings` JSON object for `frigate-detector`,
@@ -896,6 +1019,9 @@ pub fn build_embeddings_config(cfg: &FrigateConfig, core_cfg: &CoreConfig) -> Va
                 "objects_track": cam.objects.track,
                 "face_enabled": cam.face_recognition.enabled,
                 "face_min_area": cam.face_recognition.extra.get("min_area").and_then(Value::as_i64).unwrap_or(500),
+                "detect_fps": cam.detect.fps,
+                "stationary_threshold": cam.detect.stationary.threshold.map_or(cam.detect.fps as i64 * 10, |t| t as i64),
+                "motion_mask": lpr_motion_mask(cam),
                 "lpr_enabled": cam.lpr.enabled,
                 "lpr_min_area": cam.lpr.extra.get("min_area").and_then(Value::as_i64).unwrap_or(1000),
                 "lpr_enhancement": cam.lpr.extra.get("enhancement").and_then(Value::as_u64).unwrap_or(0),
@@ -1067,7 +1193,7 @@ pub fn build_camera_setup_command(
         motion_frame_width,
         motion_frame_height,
     );
-    let full_motion_mask_rle = rasterize_polygons_rle(&motion_polys_full, width, height);
+    let full_motion_mask_rle = kept_pixels_rle(&motion_polys_full, width, height);
 
     let global_obj_polys: Vec<Vec<[f64; 2]>> = cam
         .objects
@@ -1099,11 +1225,7 @@ pub fn build_camera_setup_command(
                 polys.push(p);
             }
         }
-        let mask_val = if polys.is_empty() {
-            Value::Null
-        } else {
-            json!(rasterize_polygons_rle(&polys, width, height))
-        };
+        let mask_val = kept_pixels_rle(&polys, width, height);
         let min_ratio = f
             .extra
             .get("min_ratio")
@@ -1521,7 +1643,7 @@ cameras:
       track: [person, car]
       mask:
         all:
-          coordinates: "0,0,1,0,1,1,0,1"
+          coordinates: "0,0,0.5,0,0.5,1,0,1"
       filters:
         car:
           min_area: 0.01
@@ -1566,11 +1688,69 @@ cameras:
         let filters = &cmd["config"]["filters"];
         assert_eq!(filters["car"]["min_area"], json!(9216));
         assert_eq!(filters["car"]["max_area"], json!(460_800));
-        assert!(!filters["person"]["mask"].is_null());
+        assert!(cmd["state"]["motion_mask"].is_null());
+        let filter: frigate_detector::track::regions::Filter =
+            serde_json::from_value(filters["person"].clone()).unwrap();
+        let person = frigate_detector::track::regions::ObjectFilter {
+            mask: filter.mask.as_ref().map(|m| m.decode(1280 * 720)),
+            filter,
+        };
+        let person_filters = HashMap::from([("person".to_string(), person)]);
+        let filtered = |x: i64| {
+            let person = frigate_detector::track::regions::Detection {
+                label: "person".to_string(),
+                score: 0.9,
+                bbox: [x, 100, x + 100, 300],
+                area: 20_000,
+                ratio: 0.5,
+                region: [0, 0, 1280, 720],
+            };
+            frigate_detector::track::regions::is_filtered(
+                &person,
+                &["person".to_string()],
+                &person_filters,
+                1280,
+                720,
+            )
+        };
+        assert!(filtered(200), "inside the mask");
+        assert!(!filtered(1000), "outside the mask");
         assert_eq!(filters["person"]["min_score"], json!(0.5));
         assert_eq!(filters["license_plate"]["min_score"], json!(0.7));
 
         frigate_detector::config::ServerConfig::from_json(&server_cfg.to_string()).unwrap();
         serde_json::from_value::<frigate_detector::host::Command>(cmd).unwrap();
+    }
+
+    #[test]
+    fn region_grid_learns_from_tracked_objects_once() {
+        let db = CoreDb::open_in_memory().unwrap();
+        db.query(|conn| {
+            for (id, false_positive) in [("a", 0), ("b", 1)] {
+                conn.execute(
+                    "INSERT INTO event (id, label, camera, start_time, end_time, top_score,
+                     score, false_positive, zones, thumbnail, has_clip, has_snapshot, data)
+                     VALUES (?1, 'car', 'front', 100.0, 110.0, 0.9, 0.9, ?2, '[]', '', 1, 1, '{}')",
+                    rusqlite::params![id, false_positive],
+                )?;
+                conn.execute(
+                    "INSERT INTO timeline (timestamp, camera, source, source_id, class_type, data)
+                     VALUES (100.0, 'front', 'tracked_object', ?1, 'visible',
+                     '{\"box\": [0.5, 0.5, 0.4, 0.2]}')",
+                    [id],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let grid = load_region_grid(Some(&db), "front", (1000, 500), 320);
+        assert_eq!(grid[5][4]["sizes"], json!([0.54]));
+        assert_eq!(grid[5][4]["mean"], json!(0.54));
+        assert_eq!(grid[5][4]["std_dev"], json!(0.0));
+        assert_eq!(grid[0][0]["sizes"], json!([]));
+
+        let again = load_region_grid(Some(&db), "front", (1000, 500), 320);
+        assert_eq!(again, grid);
     }
 }
