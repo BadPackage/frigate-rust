@@ -82,6 +82,7 @@ i18n
       "views/faceLibrary",
       "views/live",
       "views/motionSearch",
+      "views/people",
       "views/recording",
       "views/replay",
       "views/search",

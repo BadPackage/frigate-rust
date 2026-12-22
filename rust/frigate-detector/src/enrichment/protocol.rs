@@ -174,6 +174,9 @@ pub(super) enum Request {
     StateLiveObjects {
         camera: String,
     },
+    StatePeople {
+        camera: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -284,6 +287,13 @@ pub(super) enum ResponseHeader {
         found: bool,
         frame_time: f64,
         objects: Vec<serde_json::Value>,
+    },
+    StatePeople {
+        ok: bool,
+        found: bool,
+        frame_time: f64,
+        people: Vec<serde_json::Value>,
+        remembered: Vec<serde_json::Value>,
     },
 }
 
@@ -405,6 +415,13 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn people_request_is_understood() {
+        let request = br#"{"op": "state_people", "camera": "front"}"#;
+        let parsed: Request = serde_json::from_slice(request).unwrap();
+        assert!(matches!(parsed, Request::StatePeople { camera } if camera == "front"));
+    }
 
     #[test]
     fn binary_frame_round_trip_and_limits() {

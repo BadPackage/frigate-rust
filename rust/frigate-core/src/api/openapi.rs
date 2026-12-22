@@ -866,6 +866,11 @@ pub const ROUTE_SPECS: &[RouteSpec] = &[
         auth: Camera,
     },
     RouteSpec {
+        method: "GET",
+        path: "/{camera_name}/people",
+        auth: Camera,
+    },
+    RouteSpec {
         method: "DELETE",
         path: "/{camera_name}/region_grid",
         auth: Admin,
@@ -1119,6 +1124,6 @@ mod tests {
                 diffs.join("\n")
             );
         }
-        assert_eq!(ROUTE_SPECS.len(), 193);
+        assert_eq!(ROUTE_SPECS.len(), 194);
     }
 }

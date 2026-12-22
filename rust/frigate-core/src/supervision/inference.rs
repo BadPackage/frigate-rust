@@ -966,6 +966,18 @@ fn lpr_motion_mask(cam: &CameraConfig) -> Value {
     json!(rasterize_polygons_rle(&polygons, width, height))
 }
 
+fn identity_memory(cfg: &FrigateConfig) -> f64 {
+    let fr = &cfg.face_recognition;
+    if !fr.enabled {
+        return 0.0;
+    }
+    fr.extra
+        .get("identity_memory")
+        .and_then(Value::as_f64)
+        .unwrap_or(1800.0)
+        .max(0.0)
+}
+
 /// Build the `ServerConfig.embeddings` JSON object for `frigate-detector`,
 /// matching `rust/frigate-detector/src/maintainer/config.rs:EmbeddingsMaintainerConfig`.
 fn enrichment_updates(old: &Value, new: &Value) -> Vec<Value> {
@@ -1148,6 +1160,7 @@ pub fn build_embeddings_config(
             "blur_confidence_filter": fr.extra.get("blur_confidence_filter").and_then(Value::as_bool).unwrap_or(true),
             "save_attempts": fr.extra.get("save_attempts").and_then(Value::as_u64).unwrap_or(200),
             "min_faces": fr.extra.get("min_faces").and_then(Value::as_u64).unwrap_or(1),
+            "identity_memory": identity_memory(cfg),
         },
         "lpr": {
             "enabled": lpr.enabled,
@@ -1554,6 +1567,11 @@ pub fn build_camera_setup_command(
             cam.face_recognition.extra.get("min_area").and_then(Value::as_i64).unwrap_or(500) * 6
         } else {
             0
+        },
+        "identity_memory": if cam.face_recognition.enabled {
+            identity_memory(full_cfg)
+        } else {
+            0.0
         },
         "lpr_min_obj_area": if cam.lpr.enabled && !cam.objects.track.iter().any(|l| l == "license_plate") {
             cam.lpr.extra.get("min_area").and_then(Value::as_i64).unwrap_or(1000) * 20

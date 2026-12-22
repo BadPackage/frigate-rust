@@ -365,6 +365,9 @@ pub struct CameraStateConfig {
     pub best_image_timeout: f64,
     #[serde(default)]
     pub face_recognition_min_obj_area: i64,
+    /// Seconds a recognized person's name outlives their track, 0 to disable.
+    #[serde(default)]
+    pub identity_memory: f64,
     #[serde(default)]
     pub lpr_min_obj_area: i64,
     #[serde(default)]

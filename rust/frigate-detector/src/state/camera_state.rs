@@ -13,6 +13,7 @@ use super::draw::{
     render_snapshot_bytes,
 };
 use super::geometry::is_better_thumbnail;
+use super::identity::{FaceReading, IdentityMemory, NameChange, apply_face, person_json};
 use super::tracked_object::{
     DetectionInput, ThumbnailData, TrackedObjectState, should_mqtt_snapshot,
     should_retain_recording, should_save_snapshot,
@@ -142,6 +143,7 @@ pub struct CameraStateOutputs {
     pub detection_video_objects: Vec<Value>,
     pub autotrack_updates: Vec<AutotrackObjSnap>,
     pub autotrack_ends: Vec<String>,
+    pub name_changes: Vec<NameChange>,
 }
 
 struct CachedFrame {
@@ -177,6 +179,7 @@ pub struct CameraState {
     last_motion_detected: f64,
     last_frame_shape: (i64, i64),
     pub autotracked_obj_id: Option<String>,
+    identities: IdentityMemory,
 }
 
 impl CameraState {
@@ -197,6 +200,7 @@ impl CameraState {
             last_motion_detected: 0.0,
             last_frame_shape: shape,
             autotracked_obj_id: None,
+            identities: IdentityMemory::default(),
         }
     }
 
@@ -232,6 +236,7 @@ impl CameraState {
         let shape = (self.config.height, self.config.width);
         if shape != self.last_frame_shape {
             self.tracked_objects.clear();
+            self.identities.clear();
             self.motion_boxes.clear();
             self.regions.clear();
             self.last_frame_shape = shape;
@@ -358,7 +363,7 @@ impl CameraState {
                 if (obj.label == "person"
                     && self.config.face_recognition_min_obj_area > 0
                     && obj.area >= self.config.face_recognition_min_obj_area
-                    && obj.sub_label.is_none())
+                    && obj.needs_face())
                     || (self.config.lp_objects.iter().any(|l| l == &obj.label)
                         && self.config.lpr_min_obj_area > 0
                         && obj.area >= self.config.lpr_min_obj_area
@@ -371,10 +376,12 @@ impl CameraState {
                     && obj.last_updated > obj.last_published)
                     || flags.significant_change
                     || flags.path_update
+                    || obj.identity.unpublished
             };
 
             if should_publish {
                 let obj = self.tracked_objects.get_mut(&id).unwrap();
+                obj.identity.unpublished = false;
                 obj.has_snapshot = should_save_snapshot(&self.config, obj);
                 obj.has_clip = should_retain_recording(&self.config, obj);
                 let after = obj.to_json_value();
@@ -465,8 +472,14 @@ impl CameraState {
                     obj_json: after,
                     frame_time,
                 });
+                self.identities
+                    .remember(&id, &self.tracked_objects, &self.config);
             }
         }
+
+        out.name_changes =
+            self.identities
+                .carry(&mut self.tracked_objects, &self.config, frame_time);
 
         let now = now_ts.unwrap_or_else(unix_now);
         let mut activity_objects: Vec<Value> = Vec::new();
@@ -582,6 +595,30 @@ impl CameraState {
         self.previous_frame_id = Some(frame_name.to_string());
 
         Some(out)
+    }
+
+    /// Returns true when the reading removed a remembered name.
+    pub fn read_face(&mut self, object_id: &str, reading: FaceReading) -> bool {
+        let Some(obj) = self.tracked_objects.get_mut(object_id) else {
+            return false;
+        };
+        let removed = apply_face(obj, reading);
+        if obj.end_time.is_some() {
+            self.identities
+                .remember(object_id, &self.tracked_objects, &self.config);
+        }
+        removed
+    }
+
+    pub fn people(&self) -> (f64, Vec<Value>, Vec<Value>) {
+        let now = self.current_frame_time;
+        let present = self
+            .tracked_objects
+            .values()
+            .filter(|o| o.label == "person" && !o.false_positive && o.end_time.is_none())
+            .map(|o| person_json(o, &self.config))
+            .collect();
+        (now, present, self.identities.to_json(&self.config, now))
     }
 
     fn update_mqtt_motion(

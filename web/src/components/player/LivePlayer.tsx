@@ -71,6 +71,8 @@ type LivePlayerProps = {
   onLiveAspectChange?: (aspectRatio: number | undefined) => void;
   // whether the stream is playing, as opposed to loading or showing a still
   onLiveReadyChange?: (ready: boolean) => void;
+  // drawn over the picture itself, without any bars around it
+  pictureOverlay?: React.ReactNode;
 };
 
 export default function LivePlayer({
@@ -101,6 +103,7 @@ export default function LivePlayer({
   onResetLiveMode,
   onLiveAspectChange,
   onLiveReadyChange,
+  pictureOverlay,
 }: LivePlayerProps) {
   const { t } = useTranslation(["components/player"]);
 
@@ -469,6 +472,7 @@ export default function LivePlayer({
           >
             <div className="relative aspect-(--pic-ar) h-auto w-[min(100%,calc(100cqh*var(--pic-ar)))]">
               <ImageShadowOverlay />
+              {pictureOverlay}
             </div>
           </div>
         )}

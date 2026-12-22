@@ -110,6 +110,8 @@ pub struct FaceConfig {
     pub save_attempts: usize,
     #[serde(default = "default_min_faces")]
     pub min_faces: usize,
+    #[serde(default)]
+    pub identity_memory: f64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
