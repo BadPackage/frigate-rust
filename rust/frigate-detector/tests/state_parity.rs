@@ -169,6 +169,7 @@ fn test_camera_state_config() -> CameraStateConfig {
         timestamp_style: Default::default(),
         best_image_timeout: 60.0,
         face_recognition_min_obj_area: 0,
+        identity_memory: 0.0,
         lpr_min_obj_area: 0,
         lp_objects: vec!["car".into()],
         colormap: HashMap::new(),

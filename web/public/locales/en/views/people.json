@@ -1,0 +1,29 @@
+{
+  "documentTitle": "People - Frigate",
+  "title": "People",
+  "camera": "Camera",
+  "openLive": "Open live view",
+  "range": {
+    "hour": "Last hour",
+    "day": "Last 24 hours",
+    "week": "Last 7 days"
+  },
+  "everyone": "Everyone",
+  "unknown": "Unknown",
+  "now": "In the picture now",
+  "nobody": "Nobody is in the picture",
+  "visits": "Visits",
+  "noVisits": "Nobody was seen in this time",
+  "noCameras": "No camera tracks people",
+  "mapHint": "Lines show where each person moved. Red areas are where they spent the most time.",
+  "unavailable": "Person tracking is not available right now",
+  "source": {
+    "face": "Recognized by face",
+    "memory": "Remembered from earlier",
+    "label": "Named without a face"
+  },
+  "faceSeen": "Face read",
+  "lastSeenHere": "Last seen here",
+  "outOfSight": "Out of sight",
+  "maybe": "Maybe {{name}} ({{percent}}%)"
+}

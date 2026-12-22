@@ -26,6 +26,7 @@ use crate::lpr::matcher::{
     passes_plate_filters,
 };
 use crate::lpr::{LprEngine, OcrOptions, swap_red_blue};
+use crate::state::identity::{Candidate, FaceReading};
 use crate::track::image::{Image, Interpolation, resize};
 use crate::track::regions::calculate_region;
 use crate::whisper::{WhisperBackend, WhisperWavRequest};
@@ -40,6 +41,8 @@ use super::metrics::MaintainerMetrics;
 const NO_BIRD_ID: usize = 964;
 const MAX_FACE_ATTEMPTS: usize = 12;
 const MAX_FACE_ATTEMPTS_POST_REC: usize = 6;
+/// How often a person is checked again once their attempts are used up.
+const FACE_RECHECK_SECONDS: f64 = 30.0;
 const MAX_OBJECT_CLASSIFICATIONS: usize = 16;
 
 /// (name, score, area) of each recognized face of a person.
@@ -84,6 +87,23 @@ fn weighted_face(
     Some((name.to_string(), scores / weights))
 }
 
+/// Every name the faces resembled, unknown ones included, by average score.
+fn face_candidates(guesses: &[(String, f64)]) -> Vec<Candidate> {
+    let mut list: Vec<Candidate> = Vec::new();
+    for (name, score) in guesses.iter().filter(|(name, _)| !name.is_empty()) {
+        let share = score / guesses.len() as f64;
+        match list.iter_mut().find(|c| &c.name == name) {
+            Some(known) => known.likelihood += share,
+            None => list.push(Candidate {
+                name: name.clone(),
+                likelihood: share,
+            }),
+        }
+    }
+    list.sort_by(|a, b| b.likelihood.total_cmp(&a.likelihood));
+    list
+}
+
 /// Names are one `-` separated part of a training file's name.
 fn training_label(name: &str) -> String {
     name.replace('-', "_")
@@ -97,6 +117,8 @@ pub struct FaceProcessor {
     metrics: Arc<MaintainerMetrics>,
     configured: bool,
     history: HashMap<String, FaceHistory>,
+    guesses: HashMap<String, Vec<(String, f64)>>,
+    last_attempt: HashMap<String, f64>,
 }
 
 impl FaceProcessor {
@@ -116,6 +138,8 @@ impl FaceProcessor {
             metrics,
             configured: false,
             history: HashMap::new(),
+            guesses: HashMap::new(),
+            last_attempt: HashMap::new(),
         };
         if proc.config.enabled {
             proc.configure();
@@ -205,11 +229,24 @@ impl FaceProcessor {
         let has_sub_label = obj_data
             .get("sub_label")
             .is_some_and(|label| !label.is_null() && label.as_str() != Some(""));
+        let source = obj_data.get("sub_label_source").and_then(Value::as_str);
+        let verified = has_sub_label && source != Some("memory");
         let attempts = self.history.get(object_id).map(Vec::len);
-        if has_sub_label && attempts.is_none_or(|n| n >= MAX_FACE_ATTEMPTS_POST_REC)
-            || attempts.is_some_and(|n| n >= MAX_FACE_ATTEMPTS)
-        {
-            return;
+        let used_up = verified && attempts.is_none_or(|n| n >= MAX_FACE_ATTEMPTS_POST_REC)
+            || attempts.is_some_and(|n| n >= MAX_FACE_ATTEMPTS);
+        let now = now_unix_secs();
+        if used_up {
+            let waited = self
+                .last_attempt
+                .get(object_id)
+                .is_none_or(|last| now - last >= FACE_RECHECK_SECONDS);
+            let named_by_other = has_sub_label && source.is_none();
+            if self.config.identity_memory <= 0.0 || named_by_other || !waited {
+                return;
+            }
+        }
+        if self.config.identity_memory > 0.0 {
+            self.last_attempt.insert(object_id.to_string(), now);
         }
 
         // Prefer a detected `face` attribute box if present and >= min_area; else person box.
@@ -262,12 +299,14 @@ impl FaceProcessor {
         self.metrics.record_face(start.elapsed().as_secs_f64());
 
         let score = res.score.unwrap_or(0.0);
+        let guess = (res.face_name.clone().unwrap_or_default(), score);
         let face_name = res
             .face_name
             .filter(|_| score > self.config.unknown_score)
             .unwrap_or_else(|| "unknown".to_string());
 
-        if self.config.save_attempts > 0
+        if !used_up
+            && self.config.save_attempts > 0
             && !crop_bytes.is_empty()
             && res.crop_width > 0
             && res.crop_height > 0
@@ -283,6 +322,9 @@ impl FaceProcessor {
         }
 
         let history = self.history.entry(object_id.to_string()).or_default();
+        if history.len() >= MAX_FACE_ATTEMPTS {
+            history.remove(0);
+        }
         history.push((face_name, score, res.face_area.unwrap_or(0)));
         let best = weighted_face(history, self.config.unknown_score, self.config.min_faces);
         let (name, weighted_score) = best.map_or((None, 0.0), |(name, score)| (Some(name), score));
@@ -301,11 +343,27 @@ impl FaceProcessor {
                 .to_string(),
             ),
         );
+        let mut confirmed = None;
         if let Some(name) = name
             && weighted_score >= self.config.recognition_threshold
         {
             ipc.publish_event_metadata("sub_label", json!([object_id, name, weighted_score]));
+            confirmed = Some(name);
         }
+
+        let guesses = self.guesses.entry(object_id.to_string()).or_default();
+        if guesses.len() >= MAX_FACE_ATTEMPTS {
+            guesses.remove(0);
+        }
+        guesses.push(guess);
+        let reading = FaceReading {
+            name: confirmed,
+            score: weighted_score,
+            candidates: face_candidates(guesses),
+            faces: guesses.len(),
+            time: frame_time.unwrap_or(now),
+        };
+        ipc.publish_event_metadata("face", json!([object_id, reading]));
     }
 
     /// The API's answer to a recognized upload.
@@ -327,6 +385,8 @@ impl FaceProcessor {
 
     pub fn expire_object(&mut self, object_id: &str) {
         self.history.remove(object_id);
+        self.guesses.remove(object_id);
+        self.last_attempt.remove(object_id);
     }
 
     pub fn handle_request(&mut self, topic: &str, data: &Value) -> Option<Value> {
@@ -1925,8 +1985,8 @@ mod tests {
 
     use super::super::config::{CameraMaintainerConfig, CustomModelConfig};
     use super::{
-        CameraState, FaceHistory, best_plate_attribute, object_consensus, training_filename,
-        weighted_face, worth_reading,
+        CameraState, FaceHistory, best_plate_attribute, face_candidates, object_consensus,
+        training_filename, weighted_face, worth_reading,
     };
 
     #[test]
@@ -1987,6 +2047,16 @@ mod tests {
         );
         let history = faces(&[("ann", 0.99, 4000), ("bob", 0.9, 4000), ("ann", 0.9, 4000)]);
         assert_eq!(weighted_face(&history, 0.8, 1).unwrap().0, "ann");
+    }
+
+    #[test]
+    fn candidates_average_over_every_face() {
+        let guesses = [("Sam", 0.4), ("Alex", 0.9), ("", 0.0), ("Alex", 0.7)]
+            .map(|(name, score)| (name.to_string(), score));
+        let list = face_candidates(&guesses);
+        assert_eq!(list[0].name, "Alex");
+        assert!((list[0].likelihood - 0.4).abs() < 1e-9);
+        assert!((list[1].likelihood - 0.1).abs() < 1e-9);
     }
 
     #[test]

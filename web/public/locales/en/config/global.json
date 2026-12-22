@@ -1317,6 +1317,10 @@
       "label": "Minimum faces",
       "description": "Minimum number of face recognitions required before applying a recognized sub-label to a person."
     },
+    "identity_memory": {
+      "label": "Identity memory",
+      "description": "Seconds a recognized person's name is kept after they are lost from view, so it can be given back when they reappear in the same place. Set to 0 to disable."
+    },
     "save_attempts": {
       "label": "Save attempts",
       "description": "Number of face recognition attempts to retain for recent recognition UI."

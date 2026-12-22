@@ -118,6 +118,8 @@ Navigate to <NavPath path="Settings > Enrichments > Face recognition" />.
   - Default: `0.9`
 - **Minimum faces**: Min face recognitions for the sub label to be applied to the person object.
   - Default: `1`
+- **Identity memory**: Seconds a recognized person's name is kept after they are lost from view. See [Remembering people](#remembering-people). Set to `0` to disable.
+  - Default: `1800`
 - **Save attempts**: Number of images of recognized faces to save for training.
   - Default: `200`
 - **Blur confidence filter**: Skips faces that are too smeared by motion blur to recognize reliably, and leaves such faces in the library out of a person's model when that person has sharper ones.
@@ -135,6 +137,7 @@ face_recognition:
   unknown_score: 0.8
   recognition_threshold: 0.9
   min_faces: 1
+  identity_memory: 1800
   save_attempts: 200
   blur_confidence_filter: true
   device: None
@@ -151,6 +154,19 @@ Follow these steps to begin:
 2. **Upload one face** using the **Add Face** button's wizard in the Face Library section of the Frigate UI. Read below for the best practices on expanding your training set.
 3. When Frigate detects and attempts to recognize a face, it will appear in the **Train** tab of the Face Library, along with its associated recognition confidence.
 4. From the **Train** tab, you can **assign the face** to a new or existing person to improve recognition accuracy for the future.
+
+## Remembering people
+
+A name stays on a tracked person after their face turns away. When the tracker loses the person (for example when they lie down or are covered), Frigate remembers where that was. If a new person appears in the same place on the same camera within `identity_memory` seconds, they get the name back with a likelihood that drops with distance and time:
+
+- At 60% or higher the name is applied as the sub label. The `events` MQTT payload then has `"sub_label_source": "memory"` instead of `"face"`, so automations can tell the two apart.
+- Below that the name is only shown as a possible match.
+- Someone who was moving when they were lost is remembered for at most 60 seconds, because they have probably left.
+- A name is removed when the same person is recognized elsewhere on the camera, or when several faces point to someone else.
+
+This is a guess based on position, not a biometric match: someone else who appears exactly where a remembered person was can get their name until a face is read. Do not use a remembered name to unlock doors or disarm alarms.
+
+To see it, turn on **Show person tracking** in a camera's live view, or open the **People** page for movement paths and past visits.
 
 ## Creating a Robust Training Set
 

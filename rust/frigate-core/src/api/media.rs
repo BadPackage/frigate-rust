@@ -65,6 +65,7 @@ pub fn router() -> Router<ApiState> {
         .route("/{camera_name}/latest.png", get(latest_frame_png))
         .route("/{camera_name}/latest.webp", get(latest_frame_webp))
         .route("/{camera_name}/grid.jpg", get(camera_grid))
+        .route("/{camera_name}/people", get(camera_people))
         .route("/{camera_name}/region_grid", delete(clear_region_grid))
         .route(
             "/{camera_name}/recordings/{frame_time}/snapshot.jpg",
@@ -1595,6 +1596,41 @@ async fn camera_ptz_info(
     match tokio::task::spawn_blocking(move || onvif.get_camera_info(&cam)).await {
         Ok(Ok(info)) => Json(info).into_response(),
         Ok(Err(e)) => json_error(StatusCode::NOT_FOUND, e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn camera_people(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    AxumPath(camera_name): AxumPath<String>,
+) -> Response {
+    let cfg = state.cfg();
+    if let Err(resp) = require_camera_access(&headers, &cfg, &camera_name) {
+        return resp;
+    }
+    if !cfg.cameras.contains_key(&camera_name) {
+        return json_error(StatusCode::NOT_FOUND, "Camera not found");
+    }
+    let request = json!({"op": "state_people", "camera": camera_name});
+    let reply = tokio::task::spawn_blocking(move || {
+        crate::enrichment_rpc::call(&request, std::time::Duration::from_secs(2))
+    })
+    .await;
+    match reply {
+        Ok(Ok((reply, _))) => Json(json!({
+            "frame_time": reply["frame_time"],
+            "people": reply["people"],
+            "remembered": reply["remembered"],
+        }))
+        .into_response(),
+        Ok(Err(e)) => {
+            debug!("Unable to read people from the detector: {e}");
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Person tracking is not available",
+            )
+        }
         Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

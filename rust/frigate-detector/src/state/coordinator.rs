@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::activity::CameraActivityManager;
 use super::camera_state::{CameraState, CameraStateOutputs};
 use super::config::{CameraStateConfig, DrawOptions};
+use super::identity::FaceReading;
 use super::ptz_math::{PtzAction, PtzRuntimeStatus};
 use crate::track::BoxI;
 use crate::track::image::Image;
@@ -176,6 +177,18 @@ impl StateRegistry {
             .map(|o| o.to_json_value())
             .collect();
         Some((ft, objs))
+    }
+
+    pub fn people(&self, camera: &str) -> Option<(f64, Vec<Value>, Vec<Value>)> {
+        let state = self.get(camera)?;
+        let guard = state.lock().unwrap();
+        Some(guard.people())
+    }
+
+    pub fn read_face(&self, event_id: &str, reading: &FaceReading) -> bool {
+        self.all()
+            .iter()
+            .any(|(_, state)| state.lock().unwrap().read_face(event_id, reading.clone()))
     }
 
     pub fn update_sub_label(&self, event_id: &str, sub_label: Option<String>, score: Option<f64>) {
@@ -481,6 +494,11 @@ fn dispatch_outputs(
         file.write();
     }
 
+    for (id, name) in &outputs.name_changes {
+        let (name, score) = name.clone().unzip();
+        ipc.publish_proxy("event_metadata/sub_label", &json!([id, name, score]));
+    }
+
     for evt in &outputs.event_updates {
         ipc.publish_proxy(
             "event/update",
@@ -608,6 +626,15 @@ fn handle_event_metadata(
                 let sub_label = arr[1].as_str().map(ToString::to_string);
                 let score = arr[2].as_f64();
                 registry.update_sub_label(event_id, sub_label, score);
+            }
+        }
+        "face" => {
+            if arr.len() >= 2
+                && let Some(event_id) = arr[0].as_str()
+                && let Ok(reading) = serde_json::from_value(arr[1].clone())
+                && registry.read_face(event_id, &reading)
+            {
+                ipc.publish_proxy("event_metadata/sub_label", &json!([event_id, null, null]));
             }
         }
         "attribute" => {

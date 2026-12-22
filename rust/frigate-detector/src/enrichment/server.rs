@@ -373,6 +373,21 @@ fn dispatch(
             },
             Vec::new(),
         ),
+        Request::StatePeople { camera } => {
+            let state = registry.state.people(&camera);
+            let found = state.is_some();
+            let (frame_time, people, remembered) = state.unwrap_or_default();
+            (
+                ResponseHeader::StatePeople {
+                    ok: true,
+                    found,
+                    frame_time,
+                    people,
+                    remembered,
+                },
+                Vec::new(),
+            )
+        }
         Request::StateLiveObjects { camera } => match registry.state.live_objects(&camera) {
             Some((frame_time, objects)) => (
                 ResponseHeader::StateLiveObjects {

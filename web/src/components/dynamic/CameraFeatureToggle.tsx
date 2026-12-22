@@ -76,7 +76,9 @@ export default function CameraFeatureToggle({
   if (isDesktop) {
     return (
       <Tooltip>
-        <TooltipTrigger disabled={disabled}>{content}</TooltipTrigger>
+        <TooltipTrigger disabled={disabled} aria-label={title}>
+          {content}
+        </TooltipTrigger>
         <TooltipContent side="bottom">
           <p>{title}</p>
         </TooltipContent>

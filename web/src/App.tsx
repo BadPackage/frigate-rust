@@ -31,6 +31,7 @@ const Manage = lazy(() => import("@/pages/Manage"));
 const Settings = lazy(() => import("@/pages/Settings"));
 const UIPlayground = lazy(() => import("@/pages/UIPlayground"));
 const FaceLibrary = lazy(() => import("@/pages/FaceLibrary"));
+const People = lazy(() => import("@/pages/People"));
 const Classification = lazy(() => import("@/pages/ClassificationModel"));
 const Chat = lazy(() => import("@/pages/Chat"));
 const AccessDenied = lazy(() => import("@/pages/AccessDenied"));
@@ -139,6 +140,7 @@ function DefaultAppView() {
               <Route path="/review" element={<Events />} />
               <Route path="/explore" element={<Explore />} />
               <Route path="/export" element={<Exports />} />
+              <Route path="/people" element={<People />} />
             </Route>
             <Route element={<ProtectedRoute requiredRoles={["admin"]} />}>
               <Route path="/faces" element={<FaceLibrary />} />

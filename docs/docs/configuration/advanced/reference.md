@@ -759,6 +759,9 @@ face_recognition:
   min_area: 500
   # Optional: Min face recognitions for the sub label to be applied to the person object (default: shown below)
   min_faces: 1
+  # Optional: Seconds to keep a recognized person's name after they are lost from view, so it
+  # can be given back when they reappear in the same place. 0 disables it (default: shown below)
+  identity_memory: 1800
   # Optional: Number of images of recognized faces to save for training (default: shown below)
   save_attempts: 200
   # Optional: Apply a blur quality filter to adjust confidence based on the blur level of the image (default: shown below)

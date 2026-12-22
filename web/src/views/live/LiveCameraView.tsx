@@ -12,6 +12,7 @@ import {
 } from "@/api/ws";
 import CameraFeatureToggle from "@/components/dynamic/CameraFeatureToggle";
 import FilterSwitch from "@/components/filter/FilterSwitch";
+import PersonTrackingOverlay from "@/components/overlay/PersonTrackingOverlay";
 import LivePlayer from "@/components/player/LivePlayer";
 import StreamTechnologySelect from "@/components/player/StreamTechnologySelect";
 import LiveStreamSelect from "@/components/player/LiveStreamSelect";
@@ -74,6 +75,7 @@ import {
   LuExternalLink,
   LuHistory,
   LuFilm,
+  LuFootprints,
   LuInfo,
   LuPictureInPicture,
   LuPower,
@@ -164,6 +166,11 @@ export default function LiveCameraView({
   // so until this is true the values above are not the user's choices.
   const preferencesLoaded =
     streamNameLoaded && userPreferredLiveModeLoaded && forceLowBandwidthLoaded;
+
+  const [personTracking, setPersonTracking] = useUserPersistence<boolean>(
+    `${camera.name}-person-tracking`,
+    false,
+  );
 
   const [mic, setMic] = useState(false);
   const [debug, setDebug] = useState(false);
@@ -820,6 +827,21 @@ export default function LiveCameraView({
                 disabled={!cameraEnabled || debug}
               />
             )}
+            {camera.objects.track.includes("person") && (
+              <CameraFeatureToggle
+                className="p-2 md:p-0"
+                variant={fullscreen ? "overlay" : "primary"}
+                Icon={LuFootprints}
+                isActive={personTracking ?? false}
+                title={
+                  personTracking
+                    ? t("personTracking.disable")
+                    : t("personTracking.enable")
+                }
+                onClick={() => setPersonTracking(!personTracking)}
+                disabled={!cameraEnabled || debug}
+              />
+            )}
             {supports2WayTalk && (
               <CameraFeatureToggle
                 className="p-2 md:p-0"
@@ -981,6 +1003,11 @@ export default function LiveCameraView({
                   onHealthSample={autoSelected ? onHealthSample : undefined}
                   streamAuto={autoSelected}
                   onMicrophoneError={handleMicrophoneError}
+                  pictureOverlay={
+                    personTracking && (
+                      <PersonTrackingOverlay camera={camera.name} />
+                    )
+                  }
                 />
               </div>
             </TransformComponent>

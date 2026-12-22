@@ -393,6 +393,7 @@
    "blur_confidence_filter": true,
    "detection_threshold": 0.7,
    "enabled": false,
+   "identity_memory": 1800,
    "min_area": 750,
    "min_faces": 1,
    "model_size": "small",

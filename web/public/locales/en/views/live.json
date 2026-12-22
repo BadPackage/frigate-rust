@@ -24,6 +24,10 @@
       "disconnected": "Two-way talk disconnected"
     }
   },
+  "personTracking": {
+    "enable": "Show person tracking",
+    "disable": "Hide person tracking"
+  },
   "cameraAudio": {
     "enable": "Enable Camera Audio",
     "disable": "Disable Camera Audio"
