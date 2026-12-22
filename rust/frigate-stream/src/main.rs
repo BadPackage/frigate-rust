@@ -370,7 +370,9 @@ fn session() -> Result<(), String> {
                 hub.remove(&name);
             }
             Ok(Command::Reconnect { name }) => {
-                if let Some(stream) = hub.get(&name) {
+                if let Some(stream) = hub.get(&name)
+                    && stream.with_status(|status| status.online)
+                {
                     info!("Reconnecting {name}");
                     stream.reconnect();
                 }

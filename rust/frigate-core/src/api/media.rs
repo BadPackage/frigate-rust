@@ -1178,6 +1178,8 @@ fn default_q70() -> u8 {
     70
 }
 
+const MAX_LATEST_FRAME_AGE: f64 = 20.0;
+
 fn latest_preview_frame_path(cache_dir: &Path, camera_name: &str) -> Option<PathBuf> {
     let dir = cache_dir.join("preview_frames");
     let prefix = format!("preview_{camera_name}-");
@@ -1194,9 +1196,37 @@ fn latest_preview_frame_path(cache_dir: &Path, camera_name: &str) -> Option<Path
     best.map(|(_, p)| p)
 }
 
-fn read_shm_i420_to_rgb(shm_name: &str, width: usize, height: usize) -> Option<Vec<u8>> {
+fn read_newest_slot(shm: &Path, camera: &str, now: f64) -> Option<Vec<u8>> {
+    let times_path = shm.join(format!("{camera}_frame_times"));
+    let slot_times = || -> Option<Vec<f64>> {
+        let bytes = std::fs::read(&times_path).ok()?;
+        Some(
+            bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|b| f64::from_ne_bytes(*b))
+                .collect(),
+        )
+    };
+    for _ in 0..3 {
+        let (slot, time) = slot_times()?
+            .into_iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        if now - time > MAX_LATEST_FRAME_AGE {
+            return None;
+        }
+        let frame = std::fs::read(shm.join(format!("{camera}_frame{slot}"))).ok()?;
+        if slot_times()?.get(slot) == Some(&time) {
+            return Some(frame);
+        }
+    }
+    None
+}
+
+fn i420_to_rgb(bytes: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
     let expected = width.checked_mul(height)?.checked_mul(3)? / 2;
-    let bytes = std::fs::read(format!("/dev/shm/{shm_name}")).ok()?;
     if bytes.len() < expected || width == 0 || height == 0 {
         return None;
     }
@@ -1211,12 +1241,12 @@ fn read_shm_i420_to_rgb(shm_name: &str, width: usize, height: usize) -> Option<V
     for row in 0..height {
         let uv_row = (row / 2) * uv_w;
         for col in 0..width {
-            let y = y_plane[row * width + col] as f32;
+            let y = 1.164 * (y_plane[row * width + col] as f32 - 16.0);
             let u = u_plane[uv_row + col / 2] as f32 - 128.0;
             let v = v_plane[uv_row + col / 2] as f32 - 128.0;
-            let r = (y + 1.402 * v).clamp(0.0, 255.0) as u8;
-            let g = (y - 0.344136 * u - 0.714136 * v).clamp(0.0, 255.0) as u8;
-            let b = (y + 1.772 * u).clamp(0.0, 255.0) as u8;
+            let r = (y + 1.596 * v).clamp(0.0, 255.0) as u8;
+            let g = (y - 0.392 * u - 0.813 * v).clamp(0.0, 255.0) as u8;
+            let b = (y + 2.017 * u).clamp(0.0, 255.0) as u8;
             let idx = (row * width + col) * 3;
             rgb[idx] = r;
             rgb[idx + 1] = g;
@@ -1230,16 +1260,34 @@ fn read_latest_camera_image(
     cfg: &crate::config::CoreConfig,
     camera_name: &str,
 ) -> Option<(DynamicImage, bool)> {
-    if let Some(cam) = cfg.cameras.get(camera_name)
-        && let (Some(w), Some(h)) = (cam.detect.width, cam.detect.height)
-    {
-        for shm_name in [format!("{camera_name}_latest"), camera_name.to_string()] {
-            if let Some(rgb) = read_shm_i420_to_rgb(&shm_name, w as usize, h as usize)
-                && let Some(buf) = RgbImage::from_raw(w, h, rgb)
-            {
-                return Some((DynamicImage::ImageRgb8(buf), false));
-            }
-        }
+    let shm = Path::new("/dev/shm");
+    let current = if let Some(cam) = cfg.cameras.get(camera_name) {
+        let (w, h) = (
+            cam.detect.width.unwrap_or(1280),
+            cam.detect.height.unwrap_or(720),
+        );
+        read_newest_slot(shm, camera_name, now_ts())
+            .and_then(|yuv| i420_to_rgb(&yuv, w as usize, h as usize))
+            .and_then(|rgb| RgbImage::from_raw(w, h, rgb))
+    } else if camera_name == "birdseye" {
+        let side = |key: &str, default: u64| {
+            cfg.full_config_json
+                .as_ref()
+                .and_then(|c| c["birdseye"][key].as_u64())
+                .unwrap_or(default)
+                .max(2) as u32
+                & !1
+        };
+        let (w, h) = (side("width", 1280), side("height", 720));
+        std::fs::read(shm.join("birdseye"))
+            .ok()
+            .and_then(|yuv| i420_to_rgb(&yuv, w as usize, h as usize))
+            .and_then(|rgb| RgbImage::from_raw(w, h, rgb))
+    } else {
+        None
+    };
+    if let Some(buf) = current {
+        return Some((DynamicImage::ImageRgb8(buf), false));
     }
 
     if let Some(p) = latest_preview_frame_path(&cfg.cache_dir, camera_name)
@@ -1262,7 +1310,7 @@ async fn latest_frame_jpg(
     AxumPath(camera_name): AxumPath<String>,
     Query(q): Query<LatestFrameQuery>,
 ) -> Response {
-    latest_frame_inner(&state, &headers, &camera_name, "jpg", q)
+    latest_frame_response(state, headers, camera_name, "jpg", q).await
 }
 
 async fn latest_frame_jpeg(
@@ -1271,7 +1319,7 @@ async fn latest_frame_jpeg(
     AxumPath(camera_name): AxumPath<String>,
     Query(q): Query<LatestFrameQuery>,
 ) -> Response {
-    latest_frame_inner(&state, &headers, &camera_name, "jpeg", q)
+    latest_frame_response(state, headers, camera_name, "jpeg", q).await
 }
 
 async fn latest_frame_png(
@@ -1280,7 +1328,7 @@ async fn latest_frame_png(
     AxumPath(camera_name): AxumPath<String>,
     Query(q): Query<LatestFrameQuery>,
 ) -> Response {
-    latest_frame_inner(&state, &headers, &camera_name, "png", q)
+    latest_frame_response(state, headers, camera_name, "png", q).await
 }
 
 async fn latest_frame_webp(
@@ -1289,7 +1337,21 @@ async fn latest_frame_webp(
     AxumPath(camera_name): AxumPath<String>,
     Query(q): Query<LatestFrameQuery>,
 ) -> Response {
-    latest_frame_inner(&state, &headers, &camera_name, "webp", q)
+    latest_frame_response(state, headers, camera_name, "webp", q).await
+}
+
+async fn latest_frame_response(
+    state: ApiState,
+    headers: HeaderMap,
+    camera_name: String,
+    extension: &'static str,
+    q: LatestFrameQuery,
+) -> Response {
+    tokio::task::spawn_blocking(move || {
+        latest_frame_inner(&state, &headers, &camera_name, extension, q)
+    })
+    .await
+    .unwrap_or_else(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 fn latest_frame_inner(
@@ -1480,8 +1542,9 @@ async fn mjpeg_feed(
         (state, camera_name, interval, height),
         |(st, cam, iv, h)| async move {
             let cfg = st.cfg();
-            let frame_bytes = read_latest_camera_image(&cfg, &cam)
-                .and_then(|(mut img, _)| {
+            let name = cam.clone();
+            let frame_bytes = tokio::task::spawn_blocking(move || {
+                read_latest_camera_image(&cfg, &name).and_then(|(mut img, _)| {
                     if h > 0 {
                         let (ow, oh) = img.dimensions();
                         if oh > 0 {
@@ -1492,7 +1555,11 @@ async fn mjpeg_feed(
                     }
                     encode_image(&img, "jpg", 70).ok().map(|(b, _)| b)
                 })
-                .unwrap_or_else(|| black_jpeg(640, h.max(180)));
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| black_jpeg(640, h.max(180)));
 
             let mut part = Vec::with_capacity(frame_bytes.len() + 64);
             part.extend_from_slice(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n");
@@ -1544,14 +1611,16 @@ async fn camera_grid(
     if !cfg.cameras.contains_key(&camera_name) {
         return json_error(StatusCode::NOT_FOUND, "Camera not found");
     }
-    let Some((img, _)) = read_latest_camera_image(&cfg, &camera_name) else {
+    let encoded = tokio::task::spawn_blocking(move || {
+        let (img, _) = read_latest_camera_image(&cfg, &camera_name)?;
+        encode_image(&img, "jpg", 70).ok()
+    })
+    .await;
+    let Ok(Some((bytes, _))) = encoded else {
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Unable to get valid frame",
         );
-    };
-    let Ok((bytes, _)) = encode_image(&img, "jpg", 70) else {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to encode grid");
     };
     image_response(bytes, "image/jpeg", "no-store")
 }
@@ -2031,4 +2100,41 @@ async fn latest_label_clip(
         Query(PaddingQuery::default()),
     )
     .await
+}
+
+#[cfg(test)]
+mod latest_frame_tests {
+    use super::*;
+
+    #[test]
+    fn newest_finished_slot_is_served_until_it_is_stale() {
+        let dir = std::env::temp_dir().join(format!("frigate-latest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let times: Vec<u8> = [98.0f64, 0.0, 100.0]
+            .iter()
+            .flat_map(|t| t.to_ne_bytes())
+            .collect();
+        std::fs::write(dir.join("front_frame_times"), times).unwrap();
+        for slot in 0..3u8 {
+            std::fs::write(dir.join(format!("front_frame{slot}")), [slot; 6]).unwrap();
+        }
+
+        assert_eq!(read_newest_slot(&dir, "front", 101.0), Some(vec![2; 6]));
+        assert_eq!(read_newest_slot(&dir, "front", 200.0), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn limited_range_black_and_white_convert_fully() {
+        assert_eq!(
+            i420_to_rgb(&[16, 16, 16, 16, 128, 128], 2, 2),
+            Some(vec![0; 12])
+        );
+        assert!(
+            i420_to_rgb(&[235, 235, 235, 235, 128, 128], 2, 2)
+                .unwrap()
+                .iter()
+                .all(|c| *c >= 254)
+        );
+    }
 }

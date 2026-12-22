@@ -680,7 +680,7 @@ impl RecordingMaintainer {
 
         let mut rows_to_insert: Vec<RecordingRowInput> = Vec::new();
 
-        for ((cam, st), mut segments) in grouped {
+        for ((cam, st), segments) in grouped {
             let Some(cam_cfg) = cfg.cameras.get(&cam) else {
                 for (_, path, _) in segments {
                     self.drop_segment(&path);
@@ -699,30 +699,23 @@ impl RecordingMaintainer {
                 .iter()
                 .filter(|(ts, _, _)| *ts < most_recent_frame_time)
                 .count();
-            if processed_count > MAX_SEGMENTS_IN_CACHE {
-                crate::warning!(
-                    "Unable to keep up with recording segments in cache for {cam} ({st}). Keeping the {MAX_SEGMENTS_IN_CACHE} most recent segments."
-                );
-                let drop_n = segments.len().saturating_sub(MAX_SEGMENTS_IN_CACHE);
-                for (_, path, _) in segments.drain(..drop_n) {
-                    self.drop_segment(&path);
-                }
+            let unprocessed_count = segments.len().saturating_sub(processed_count);
+            let overflow = if processed_count > MAX_SEGMENTS_IN_CACHE
+                || unprocessed_count > MAX_SEGMENTS_IN_CACHE
+            {
+                segments.len().saturating_sub(MAX_SEGMENTS_IN_CACHE)
             } else {
-                let unprocessed_count = segments.len().saturating_sub(processed_count);
-                if unprocessed_count > MAX_SEGMENTS_IN_CACHE {
-                    crate::warning!(
-                        "Too many unprocessed recording segments in cache for {cam} ({st}). Dropping oldest segments."
-                    );
-                    let drop_n = segments.len().saturating_sub(MAX_SEGMENTS_IN_CACHE);
-                    for (_, path, _) in segments.drain(..drop_n) {
-                        self.drop_segment(&path);
-                    }
-                }
+                0
+            };
+            if overflow > 0 && cam_cfg.record.enabled {
+                crate::warning!(
+                    "Detection is behind the recording segments in cache for {cam} ({st}). Keeping only what retention covers without it from the oldest {overflow}"
+                );
             }
 
             if st == "main" {
                 let oldest = if cam_cfg.record.enabled {
-                    segments.first().map(|(ts, _, _)| *ts)
+                    segments.get(overflow).map(|(ts, _, _)| *ts)
                 } else {
                     None
                 };
@@ -738,7 +731,8 @@ impl RecordingMaintainer {
 
             let reviews = reviews_by_cam.get(&cam).map(Vec::as_slice).unwrap_or(&[]);
 
-            for (filename_ts, cache_path, basename) in segments {
+            for (i, (filename_ts, cache_path, basename)) in segments.into_iter().enumerate() {
+                let overflowing = i < overflow;
                 let Some(meta) = self.resolve_segment_meta(
                     &cam,
                     &st,
@@ -751,7 +745,7 @@ impl RecordingMaintainer {
                 };
 
                 // Defer until detection catches up unless flushing at shutdown
-                if !flushing && most_recent_frame_time < meta.end_time {
+                if !flushing && !overflowing && most_recent_frame_time < meta.end_time {
                     continue;
                 }
 
@@ -792,7 +786,10 @@ impl RecordingMaintainer {
                     }
                     RetentionDecision::Defer => {
                         let pre_cap = cam_cfg.record_retention.event_pre_capture();
-                        if flushing || meta.end_time < most_recent_frame_time - pre_cap {
+                        if flushing
+                            || overflowing
+                            || meta.end_time < most_recent_frame_time - pre_cap
+                        {
                             self.drop_segment(&cache_path);
                         }
                     }
@@ -1439,5 +1436,59 @@ mod tests {
         assert!(rec.join("2026-04-17/15/front/00.10.mp4").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn cached_after_stalled_detection(continuous_days: f64) -> i64 {
+        let dir = std::env::temp_dir().join(format!(
+            "frigate-rec-stall-{}-{continuous_days}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+
+        let db = CoreDb::open_in_memory().unwrap();
+        let reports = SegmentReportStore::new();
+        let mut cfg = CoreConfig {
+            cache_dir: cache.clone(),
+            record_dir: dir.join("recordings"),
+            ..Default::default()
+        };
+        let mut cam = CameraCoreConfig::default();
+        cam.record.enabled = true;
+        cam.record_retention.continuous_days = continuous_days;
+        cam.record_retention.motion_days = 0.0;
+        cfg.cameras.insert("front".to_string(), cam);
+
+        for i in 0..9 {
+            let name = format!("front@202604171500{:02}+0000.mp4", i * 5);
+            fs::write(cache.join(&name), vec![0u8; 4096]).unwrap();
+            reports.push(
+                serde_json::from_value(json!({
+                    "name": name,
+                    "start": 1_776_438_000.0 + f64::from(i * 5),
+                    "duration": 5.0,
+                }))
+                .unwrap(),
+            );
+        }
+
+        let mut maint = RecordingMaintainer::new(Arc::new(RwLock::new(cfg)), db.clone(), reports);
+        maint.move_files(false);
+
+        let left = fs::read_dir(&cache).unwrap().count();
+        assert_eq!(left, MAX_SEGMENTS_IN_CACHE);
+        let rows: i64 = db
+            .lock()
+            .query_row("SELECT COUNT(*) FROM recordings", [], |r| r.get(0))
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        rows
+    }
+
+    #[test]
+    fn continuous_recordings_survive_stalled_detection() {
+        assert_eq!(cached_after_stalled_detection(1.0), 3);
+        assert_eq!(cached_after_stalled_detection(0.0), 0);
     }
 }

@@ -2,7 +2,7 @@
 //! to the detector's stdin. It checks `/dev/shm/frigate_detector_<idx>` for
 //! stalled inference and limits restarts to five in 60 seconds.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use frigate_config::types::ModelEntryConfig;
+use frigate_config::types::{ModelEntryConfig, ObjectFilterConfig};
 use frigate_config::{CameraConfig, FrigateConfig};
 use memmap2::MmapMut;
 use serde_json::{Map, Value, json};
@@ -54,6 +54,14 @@ pub struct RunnerPlan {
     pub device: String,
     pub index: usize,
     pub model: ResolvedModel,
+}
+
+fn area_to_pixels(area: f64, width: usize, height: usize) -> i64 {
+    if area > 0.0 && area < 1.0 {
+        ((width * height) as f64 * area).max(1.0) as i64
+    } else {
+        area as i64
+    }
 }
 
 fn default_attributes_map() -> BTreeMap<String, Vec<String>> {
@@ -1072,7 +1080,18 @@ pub fn build_camera_setup_command(
 
     let mut filters_json = Map::new();
     let mut object_thresholds = Map::new();
-    for (label, f) in &cam.objects.filters {
+    let attributes: BTreeSet<&String> = model.attributes_map.values().flatten().collect();
+    let filter_labels: BTreeSet<&String> = cam
+        .objects
+        .filters
+        .keys()
+        .chain(&cam.objects.track)
+        .chain(attributes.iter().copied())
+        .collect();
+    let default_filter = ObjectFilterConfig::default();
+    for label in filter_labels {
+        let f = cam.objects.filters.get(label).unwrap_or(&default_filter);
+        let default_min_score = if attributes.contains(label) { 0.7 } else { 0.5 };
         let mut polys = global_obj_polys.clone();
         for m in f.mask.values().filter(|m| m.enabled) {
             let p = parse_polygon_points(&m.coordinates, width, height);
@@ -1098,9 +1117,9 @@ pub fn build_camera_setup_command(
         filters_json.insert(
             label.clone(),
             json!({
-                "min_area": f.min_area.unwrap_or(0.0) as i64,
-                "max_area": f.max_area.unwrap_or(24_000_000.0) as i64,
-                "min_score": f.min_score.unwrap_or(0.5),
+                "min_area": area_to_pixels(f.min_area.unwrap_or(0.0), width, height),
+                "max_area": area_to_pixels(f.max_area.unwrap_or(24_000_000.0), width, height),
+                "min_score": f.min_score.unwrap_or(default_min_score),
                 "min_ratio": min_ratio,
                 "max_ratio": max_ratio,
                 "mask": mask_val,
@@ -1142,7 +1161,18 @@ pub fn build_camera_setup_command(
             .into_iter()
             .map(|p| [p[0].round() as i64, p[1].round() as i64])
             .collect();
-        let z_filters = z.extra.get("filters").cloned().unwrap_or_else(|| json!({}));
+        let mut z_filters = z.extra.get("filters").cloned().unwrap_or_else(|| json!({}));
+        for filter in z_filters
+            .as_object_mut()
+            .into_iter()
+            .flat_map(Map::values_mut)
+        {
+            for key in ["min_area", "max_area"] {
+                if let Some(area) = filter.get(key).and_then(Value::as_f64) {
+                    filter[key] = json!(area_to_pixels(area, width, height));
+                }
+            }
+        }
         let z_distances = z
             .extra
             .get("distances")
@@ -1487,9 +1517,22 @@ cameras:
       width: 1280
       height: 720
       fps: 5
+    objects:
+      track: [person, car]
+      mask:
+        all:
+          coordinates: "0,0,1,0,1,1,0,1"
+      filters:
+        car:
+          min_area: 0.01
+          max_area: 0.5
     zones:
       yard:
         coordinates: "0.1,0.1,0.9,0.1,0.9,0.9,0.1,0.9"
+        filters:
+          car:
+            min_area: 500
+            max_area: 0.5
 "#;
         let cfg = FrigateConfig::parse_yaml(yaml).unwrap();
         let core = crate::supervision::core_config_from_frigate(&cfg, Path::new("/config"));
@@ -1517,7 +1560,15 @@ cameras:
         assert_eq!(cmd["name"], json!("front"));
         assert_eq!(cmd["region_grid"].as_array().unwrap().len(), 8);
         assert_eq!(cmd["config"]["width"], json!(1280));
-        assert!(cmd["state"]["zones"]["yard"].is_object());
+        let zone = &cmd["state"]["zones"]["yard"];
+        assert_eq!(zone["filters"]["car"]["min_area"], json!(500));
+        assert_eq!(zone["filters"]["car"]["max_area"], json!(460_800));
+        let filters = &cmd["config"]["filters"];
+        assert_eq!(filters["car"]["min_area"], json!(9216));
+        assert_eq!(filters["car"]["max_area"], json!(460_800));
+        assert!(!filters["person"]["mask"].is_null());
+        assert_eq!(filters["person"]["min_score"], json!(0.5));
+        assert_eq!(filters["license_plate"]["min_score"], json!(0.7));
 
         frigate_detector::config::ServerConfig::from_json(&server_cfg.to_string()).unwrap();
         serde_json::from_value::<frigate_detector::host::Command>(cmd).unwrap();

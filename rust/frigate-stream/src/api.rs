@@ -293,7 +293,8 @@ async fn serve_mse(stream: Arc<Stream>, mut socket: WebSocket, codecs: &str) -> 
     };
 
     let supported = Supported::parse(codecs);
-    let Some((mut muxer, init, mime)) = Fmp4::new(&tracks, &supported) else {
+    let with_audio = tracks.audio.is_some() && stream.audio_flows().await;
+    let Some((mut muxer, init, mime)) = Fmp4::new(&tracks, &supported, with_audio) else {
         let _ = socket
             .send(text(
                 "error",
@@ -328,7 +329,12 @@ async fn serve_mse(stream: Arc<Stream>, mut socket: WebSocket, codecs: &str) -> 
                     Err(RecvError::Closed) => return Ok(()),
                 };
 
-                match muxer.push(&frame) {
+                let push = if muxer.audio_changed(&frame) {
+                    Push::Restart
+                } else {
+                    muxer.push(&frame)
+                };
+                match push {
                     Push::Skip => {}
                     Push::Fragment(data) => {
                         tokio::time::timeout(SEND_TIMEOUT, socket.send(Message::Binary(data.into())))
@@ -356,7 +362,8 @@ async fn stream_mp4(State(api): State<Api>, Query(query): Query<Src>) -> Respons
         return (StatusCode::NOT_FOUND, "stream is offline").into_response();
     };
 
-    let Some((mut muxer, init, mime)) = Fmp4::new(&tracks, &Supported::all()) else {
+    let with_audio = tracks.audio.is_some() && stream.audio_flows().await;
+    let Some((mut muxer, init, mime)) = Fmp4::new(&tracks, &Supported::all(), with_audio) else {
         return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "no supported codecs").into_response();
     };
 

@@ -338,6 +338,7 @@ pub fn masked(text: &str) -> String {
 /// falling back to ffmpeg: some cameras connect fine and then send what the
 /// RTSP client rejects, such as timestamps that run backward.
 const NATIVE_SHORT_SESSION: Duration = Duration::from_secs(30);
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
 const NATIVE_SHORT_FAILURES: u32 = 3;
 
 /// A session the camera fell behind in is replaced at most this often, so a
@@ -430,6 +431,14 @@ fn maybe_udp_fallback(
     true
 }
 
+fn next_retry_delay(previous: Duration, was_healthy: bool, max: Duration) -> Duration {
+    if was_healthy {
+        FIRST_RETRY_DELAY.min(max)
+    } else {
+        (previous * 2).min(max)
+    }
+}
+
 pub async fn run(stream: Arc<Stream>) {
     let mut ffmpeg_only = std::collections::HashSet::new();
     let mut short_failures = std::collections::HashMap::<String, u32>::new();
@@ -437,14 +446,19 @@ pub async fn run(stream: Arc<Stream>) {
     let mut prefer_udp = std::collections::HashSet::<String>::new();
     let mut udp_failed = std::collections::HashSet::<String>::new();
     let mut behind_at = None;
+    let mut retry_delay = stream.ctx().retry_interval;
 
     loop {
+        let mut was_healthy = false;
+
         for source in stream.sources() {
             let shown = masked(&source);
 
             loop {
                 debug!("Connecting {} to {shown}", stream.name);
 
+                let connections = stream.connections();
+                let attempt = Instant::now();
                 let (result, explicit_transport, used_transport) = match parse(&source) {
                     Source::Rtsp { url, transport } => {
                         let (chosen, auto_udp) =
@@ -554,6 +568,9 @@ pub async fn run(stream: Arc<Stream>) {
                     }
                 };
 
+                was_healthy |=
+                    stream.connections() > connections && attempt.elapsed() >= NATIVE_SHORT_SESSION;
+
                 match result {
                     Ok(SourceEnd::Behind(behind)) => {
                         let reason = format!(
@@ -601,7 +618,8 @@ pub async fn run(stream: Arc<Stream>) {
             }
         }
 
-        tokio::time::sleep(stream.ctx().retry_interval).await;
+        retry_delay = next_retry_delay(retry_delay, was_healthy, stream.ctx().retry_interval);
+        tokio::time::sleep(retry_delay).await;
     }
 }
 
@@ -1663,5 +1681,18 @@ mod tests {
         assert_eq!(af_flags.len(), 1);
         let af_pos = args.iter().position(|a| a == "-af").unwrap();
         assert_eq!(args[af_pos + 1], "volume=2.0");
+    }
+
+    #[test]
+    fn a_healthy_session_is_retried_at_once_then_backs_off() {
+        let max = Duration::from_secs(10);
+        let mut delay = next_retry_delay(max, true, max);
+        let mut seen = vec![delay.as_secs()];
+        for _ in 0..4 {
+            delay = next_retry_delay(delay, false, max);
+            seen.push(delay.as_secs());
+        }
+        assert_eq!(seen, [1, 2, 4, 8, 10]);
+        assert_eq!(next_retry_delay(max, false, max), max);
     }
 }

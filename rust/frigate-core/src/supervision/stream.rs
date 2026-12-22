@@ -65,8 +65,15 @@ impl StreamSupervisor {
         }
     }
 
-    pub fn reconnect_stream(&self, stream_name: &str) {
-        self.send_command(json!({ "command": "reconnect", "name": stream_name }));
+    pub fn reconnect_detect_stream(&self, camera: &str) {
+        let name = self
+            .startup_config
+            .lock()
+            .ok()
+            .and_then(|config| detect_stream_name(&config["cameras"][camera]));
+        if let Some(name) = name {
+            self.send_command(json!({ "command": "reconnect", "name": name }));
+        }
     }
 
     /// Push a live camera config + internal streams + output config update to
@@ -420,6 +427,19 @@ fn build_configured_streams(cfg: &FrigateConfig) -> BTreeMap<String, Vec<String>
         streams.insert("birdseye".to_string(), vec!["birdseye:".to_string()]);
     }
     streams
+}
+
+fn detect_stream_name(camera: &Value) -> Option<String> {
+    camera["inputs"]
+        .as_array()?
+        .iter()
+        .find(|input| {
+            input["roles"]
+                .as_array()
+                .is_some_and(|roles| roles.iter().any(|r| r == "detect"))
+        })
+        .and_then(|input| input["stream"].as_str())
+        .map(str::to_string)
 }
 
 fn build_camera_server_config(

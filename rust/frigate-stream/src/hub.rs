@@ -22,6 +22,8 @@ use crate::{debug, source};
 const LINGER: Duration = Duration::from_secs(5);
 
 const CHANNEL_FRAMES: usize = 1024;
+const AUDIO_SILENCE: Duration = Duration::from_secs(2);
+const AUDIO_START_WAIT: Duration = Duration::from_secs(1);
 
 /// A GOP longer than this is not kept for new consumers, who wait for the
 /// next key frame instead.
@@ -155,6 +157,8 @@ pub struct SourceStatus {
     pub reconnects: VecDeque<Instant>,
     connected_before: bool,
     connections: u64,
+    connected_at: Option<Instant>,
+    last_audio: Option<Instant>,
     pub last_error: Option<String>,
 }
 
@@ -370,6 +374,22 @@ impl Stream {
         lock(&self.state).status.connections
     }
 
+    /// Whether audio really arrives: some cameras announce a track they never
+    /// send, and a player given one waits for it forever.
+    pub async fn audio_flows(&self) -> bool {
+        loop {
+            let (connected_at, last_audio) =
+                self.with_status(|status| (status.connected_at, status.last_audio));
+            if last_audio.is_some_and(|at| at.elapsed() < AUDIO_SILENCE) {
+                return true;
+            }
+            if connected_at.is_none_or(|at| at.elapsed() >= AUDIO_START_WAIT) {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     pub fn connected(&self, url: &str, tracks: Arc<Tracks>) {
         let mut state = lock(&self.state);
         state.tracks = Some(tracks);
@@ -385,6 +405,8 @@ impl Stream {
 
         state.status.connected_before = true;
         state.status.connections += 1;
+        state.status.connected_at = Some(Instant::now());
+        state.status.last_audio = None;
         state.status.prune_reconnects();
     }
 
@@ -409,6 +431,10 @@ impl Stream {
             &frame.tracks,
         ) {
             state.tracks = Some(frame.tracks.clone());
+        }
+
+        if frame.kind == Kind::Audio {
+            state.status.last_audio = Some(Instant::now());
         }
 
         // Audio only streams keep no backlog: a consumer can start anywhere.

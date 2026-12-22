@@ -322,11 +322,15 @@ fn run_frigate_watchdog(
 
 #[derive(Default)]
 struct CameraHealth {
-    last_frame_ts: f64,
-    last_frame_changed: Option<Instant>,
+    last_decoded: Option<Instant>,
     offline_since: Option<Instant>,
     last_reconnect: Option<Instant>,
+    reconnects: u32,
     last_status_published: Option<String>,
+}
+
+fn reconnect_delay(reconnects: u32) -> Duration {
+    Duration::from_secs(30 * (1 << reconnects.saturating_sub(1).min(5)))
 }
 
 fn run_camera_watchdog(
@@ -355,10 +359,17 @@ fn run_camera_watchdog(
             })
             .unwrap_or_default();
 
+        for (name, health) in &mut states {
+            if !cameras.contains(name) {
+                health.last_decoded = None;
+            }
+        }
+
         let now = Instant::now();
         for cam in cameras {
             let health = states.entry(cam.clone()).or_default();
             let Some(cs) = cam_stats.and_then(|m| m.get(&cam)) else {
+                health.last_decoded = None;
                 continue;
             };
 
@@ -389,19 +400,21 @@ fn run_camera_watchdog(
                 health.last_status_published = Some(status_str.to_string());
             }
 
-            let last_frame = cs.get("last_frame").and_then(Value::as_f64).unwrap_or(0.0);
-            if last_frame != health.last_frame_ts {
-                health.last_frame_ts = last_frame;
-                health.last_frame_changed = Some(now);
-            } else if let Some(changed_at) = health.last_frame_changed
-                && changed_at.elapsed().as_secs_f64() > NO_FRAMES_TIMEOUT_SECS
+            let camera_fps = cs.get("camera_fps").and_then(Value::as_f64).unwrap_or(0.0);
+            let last_decoded = *health.last_decoded.get_or_insert(now);
+            if camera_fps > 0.0 {
+                health.last_decoded = Some(now);
+                health.last_reconnect = None;
+                health.reconnects = 0;
+            } else if last_decoded.elapsed().as_secs_f64() > NO_FRAMES_TIMEOUT_SECS
                 && health
                     .last_reconnect
-                    .is_none_or(|lr| lr.elapsed().as_secs_f64() > 30.0)
+                    .is_none_or(|lr| lr.elapsed() > reconnect_delay(health.reconnects))
             {
                 warning!("Camera {cam} produced no frames for > 20s; reconnecting stream");
-                stream.reconnect_stream(&cam);
+                stream.reconnect_detect_stream(&cam);
                 health.last_reconnect = Some(now);
+                health.reconnects += 1;
             }
         }
     }

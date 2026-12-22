@@ -33,6 +33,7 @@ type MSEPlayerProps = {
 };
 
 const RECONNECT_TIMEOUT = 10000;
+const RECONNECT_DELAY = 500;
 const BUFFERING_COOLDOWN_TIMEOUT = 5000;
 const INITIAL_SEEK_WINDOW_MS = 2000;
 // The buffer the player keeps ahead of what it shows, in seconds, is the
@@ -117,9 +118,9 @@ function MSEPlayer({
   const liveTargetRef = useRef(minLiveTarget());
   const lastStallRef = useRef(0);
 
-  const [wsState, setWsState] = useState<number>(WebSocket.CLOSED);
-  const [connectTS, setConnectTS] = useState<number>(0);
-  const [bufferTimeout, setBufferTimeout] = useState<NodeJS.Timeout>();
+  const connectTSRef = useRef(0);
+  const bufferTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastBufferedEndRef = useRef(0);
   const [errorCount, setErrorCount] = useState<number>(0);
   const totalBytesLoaded = useRef(0);
   const appendingRef = useRef(false);
@@ -218,9 +219,8 @@ function MSEPlayer({
     }
 
     intentionalDisconnectRef.current = false;
-    setWsState(WebSocket.CONNECTING);
-
-    setConnectTS(Date.now());
+    connectTSRef.current = Date.now();
+    mseResponseReceivedRef.current = false;
 
     wsRef.current = new WebSocket(wsURL);
     wsRef.current.binaryType = "arraybuffer";
@@ -231,11 +231,15 @@ function MSEPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsURL]);
 
-  const onDisconnect = useCallback(() => {
-    if (bufferTimeout) {
-      clearTimeout(bufferTimeout);
-      setBufferTimeout(undefined);
+  const clearBufferTimeout = useCallback(() => {
+    if (bufferTimeoutRef.current !== null) {
+      clearTimeout(bufferTimeoutRef.current);
+      bufferTimeoutRef.current = null;
     }
+  }, []);
+
+  const onDisconnect = useCallback(() => {
+    clearBufferTimeout();
 
     if (mseTimeoutRef.current !== null) {
       clearTimeout(mseTimeoutRef.current);
@@ -260,7 +264,6 @@ function MSEPlayer({
       const currentReadyState = ws.readyState;
 
       intentionalDisconnectRef.current = true;
-      setWsState(WebSocket.CLOSED);
 
       // Remove event listeners to prevent them firing during close.
       // Use onCloseRef to remove the exact function that was attached in onConnect,
@@ -287,7 +290,7 @@ function MSEPlayer({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bufferTimeout]);
+  }, []);
 
   const handlePause = useCallback(() => {
     // don't let the user pause the live stream
@@ -303,8 +306,6 @@ function MSEPlayer({
       wsRef.current = null;
       return;
     }
-
-    setWsState(WebSocket.OPEN);
 
     wsRef.current?.addEventListener("message", (ev) => {
       if (typeof ev.data === "string") {
@@ -341,11 +342,16 @@ function MSEPlayer({
       return;
     }
 
-    setWsState(WebSocket.CONNECTING);
     wsRef.current = null;
 
     const delay =
-      timeout ?? Math.max(RECONNECT_TIMEOUT - (Date.now() - connectTS), 0);
+      timeout ??
+      (mseResponseReceivedRef.current
+        ? RECONNECT_DELAY
+        : Math.max(
+            RECONNECT_TIMEOUT - (Date.now() - connectTSRef.current),
+            RECONNECT_DELAY,
+          ));
 
     reconnectTIDRef.current = window.setTimeout(() => {
       reconnectTIDRef.current = null;
@@ -360,11 +366,11 @@ function MSEPlayer({
       return;
     }
 
-    if (wsState === WebSocket.CLOSED) return;
+    clearBufferTimeout();
     reconnect();
     // reconnect is defined below and stable
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wsState]);
+  }, []);
 
   const sendWithTimeout = (value: object, timeout: number) => {
     return new Promise<void>((resolve, reject) => {
@@ -763,34 +769,42 @@ function MSEPlayer({
         return;
       }
 
-      if (bufferTimeout) {
-        clearTimeout(bufferTimeout);
-        setBufferTimeout(undefined);
+      // progress events also fire for data that never becomes playable
+      const buffered = videoRef.current?.buffered;
+      const bufferedEnd = buffered?.length
+        ? buffered.end(buffered.length - 1)
+        : 0;
+      if (
+        bufferTimeoutRef.current !== null &&
+        bufferedEnd === lastBufferedEndRef.current
+      ) {
+        return;
       }
+      lastBufferedEndRef.current = bufferedEnd;
+      clearBufferTimeout();
 
       const bufferTime = getBufferedTime(videoRef.current);
       const timeoutDuration =
         bufferTime == 0
           ? (fallbackTimeout ?? 3) * 2 * 1000
           : (fallbackTimeout ?? 3) * 1000;
-      setBufferTimeout(
-        setTimeout(() => {
-          if (
-            document.visibilityState === "visible" &&
-            wsRef.current != null &&
-            videoRef.current
-          ) {
-            onDisconnect();
-            handleError(
-              "stalled",
-              `Media playback has stalled after ${timeoutDuration / 1000} seconds due to insufficient buffering or a network interruption.`,
-            );
-          }
-        }, timeoutDuration),
-      );
+      bufferTimeoutRef.current = setTimeout(() => {
+        bufferTimeoutRef.current = null;
+        if (
+          document.visibilityState === "visible" &&
+          wsRef.current != null &&
+          videoRef.current
+        ) {
+          onDisconnect();
+          handleError(
+            "stalled",
+            `Media playback has stalled after ${timeoutDuration / 1000} seconds due to insufficient buffering or a network interruption.`,
+          );
+        }
+      }, timeoutDuration);
     }
   }, [
-    bufferTimeout,
+    clearBufferTimeout,
     checkLiveBuffer,
     onDisconnect,
     handleError,
@@ -1018,7 +1032,8 @@ function MSEPlayer({
           if (errorCount >= 3) {
             handleError("startup", `Max error count ${errorCount} exceeded.`);
           } else {
-            reconnect(5000);
+            intentionalDisconnectRef.current = false;
+            reconnect(RECONNECT_DELAY);
           }
         }
       }}
