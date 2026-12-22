@@ -291,12 +291,33 @@ fn yolonas(output: &Output, w: f32, h: f32) -> Result<Detections, String> {
     Ok(detections)
 }
 
+const MAX_END_TO_END_ROWS: usize = 1000;
+
+/// NMS-free exports (YOLO26, YOLOv10): `[x1, y1, x2, y2, score, class]` rows.
+fn yolo_end_to_end(output: &Output, w: f32, h: f32) -> Detections {
+    let mut found: Vec<&[f32; 6]> = output
+        .data
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .filter(|row| row[4] > THRESHOLD)
+        .collect();
+    found.sort_by(|a, b| b[4].total_cmp(&a[4]));
+    rows(found.into_iter().map(|&[x1, y1, x2, y2, score, class_id]| {
+        [class_id, score, x1 / w, y1 / h, x2 / w, y2 / h]
+    }))
+}
+
 /// A single output holding `[cx, cy, w, h, class scores...]` per anchor, in
 /// either orientation, decoded with NMS.
 fn yolo_nms(output: &Output, w: f32, h: f32) -> Result<Detections, String> {
     let &[rows_, cols] = output.squeezed().as_slice() else {
         return Err(format!("unexpected YOLO output shape {:?}", output.shape));
     };
+
+    if cols == 6 && rows_ <= MAX_END_TO_END_ROWS {
+        return Ok(yolo_end_to_end(output, w, h));
+    }
 
     // (features, anchors) is read as its transpose (anchors, features)
     let (anchors, features, anchor_step, feature_step) = if rows_ < cols {
@@ -525,6 +546,22 @@ fn ssd_postprocess(outputs: &[Output]) -> Result<Detections, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yolo_without_nms_is_read_as_finished_boxes() {
+        let output = Output {
+            shape: vec![1, 3, 6],
+            data: vec![
+                64.0, 32.0, 128.0, 320.0, 0.6, 2.0, //
+                0.0, 0.0, 640.0, 640.0, 0.9, 0.0, //
+                1.0, 1.0, 2.0, 2.0, 0.1, 7.0,
+            ],
+        };
+        let found = decode(ModelType::YoloGeneric, &[output], 640, 640).unwrap();
+        assert_eq!(found[0], [0.0, 0.9, 0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(found[1], [2.0, 0.6, 0.05, 0.1, 0.5, 0.2]);
+        assert_eq!(found[2], [0.0; 6]);
+    }
 
     #[test]
     fn nms_matches_opencv_ordering_and_threshold() {
