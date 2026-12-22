@@ -953,7 +953,17 @@ fn lpr_motion_mask(cam: &CameraConfig) -> Value {
 
 /// Build the `ServerConfig.embeddings` JSON object for `frigate-detector`,
 /// matching `rust/frigate-detector/src/maintainer/config.rs:EmbeddingsMaintainerConfig`.
-pub fn build_embeddings_config(cfg: &FrigateConfig, core_cfg: &CoreConfig) -> Value {
+pub fn build_embeddings_config(
+    cfg: &FrigateConfig,
+    core_cfg: &CoreConfig,
+    plans: &[RunnerPlan],
+) -> Value {
+    let lpr_objects: BTreeSet<&String> = plans
+        .iter()
+        .flat_map(|plan| &plan.model.attributes_map)
+        .filter(|(_, attributes)| attributes.iter().any(|a| a == "license_plate"))
+        .map(|(label, _)| label)
+        .collect();
     let fr = &cfg.face_recognition;
     let lpr = &cfg.lpr;
 
@@ -1095,6 +1105,7 @@ pub fn build_embeddings_config(cfg: &FrigateConfig, core_cfg: &CoreConfig) -> Va
             "min_plate_length": lpr.extra.get("min_plate_length").and_then(Value::as_u64).unwrap_or(4),
             "format": lpr.extra.get("format").and_then(Value::as_str),
             "match_distance": lpr.extra.get("match_distance").and_then(Value::as_u64).unwrap_or(1),
+            "objects": lpr_objects,
             "known_plates": known_plates,
             "replace_rules": replace_rules,
             "enhancement": lpr.extra.get("enhancement").and_then(Value::as_u64).unwrap_or(0),
@@ -1574,7 +1585,7 @@ pub fn build_detector_server_config(
         "cache_dir": cache_dir,
         "camera_stats_path": "/dev/shm/frigate_detector_cameras.json",
         "enrichment_socket": enrichment_socket,
-        "embeddings": build_embeddings_config(cfg, core_cfg),
+        "embeddings": build_embeddings_config(cfg, core_cfg, &plans),
         "tensorrt_fp16": tensorrt_fp16,
         "migraphx_library": migraphx_library,
         "state_ipc": {
@@ -1662,7 +1673,17 @@ cameras:
             build_detector_server_config(&cfg, &core, "/dev/shm", "/config/model_cache");
         assert_eq!(plans.len(), 1);
         assert_eq!(server_cfg["runners"][0]["path"], json!("/yolox_nano.onnx"));
-        assert!(server_cfg["embeddings"].is_object());
+        assert_eq!(
+            server_cfg["embeddings"]["lpr"]["objects"],
+            json!([
+                "bus",
+                "car",
+                "garbage_truck",
+                "motorcycle",
+                "school_bus",
+                "truck"
+            ])
+        );
         assert_eq!(
             server_cfg["embeddings"]["cameras"]["front"]["detect_width"],
             json!(1280)

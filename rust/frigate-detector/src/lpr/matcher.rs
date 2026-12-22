@@ -1,6 +1,10 @@
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use regex::Regex;
+
+static PYTHON_GROUP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\(?:g<(\w+)>|(\d+))").expect("valid pattern"));
 
 /// Jaro-Winkler similarity in `[0.0, 1.0]`.
 pub fn jaro_winkler_similarity(s1: &str, s2: &str, prefix_weight: f64) -> f64 {
@@ -53,7 +57,10 @@ pub fn jaro_winkler_similarity(s1: &str, s2: &str, prefix_weight: f64) -> f64 {
     }
 
     let m = matches as f64;
-    let jaro = (m / len1 as f64 + m / len2 as f64 + (m - transpositions as f64 / 2.0) / m) / 3.0;
+    let jaro = (m / len1 as f64 + m / len2 as f64 + (m - (transpositions / 2) as f64) / m) / 3.0;
+    if jaro < 0.7 {
+        return jaro;
+    }
 
     let prefix_len = a
         .iter()
@@ -94,65 +101,41 @@ pub fn levenshtein_distance(s1: &str, s2: &str) -> usize {
 pub struct PlateObservation {
     pub plate: String,
     pub score: f64,
-    pub char_scores: Vec<f64>,
-    pub area: f64,
 }
 
-/// Cluster observed plate variants by Jaro-Winkler similarity (`>= cluster_threshold`)
-/// and return `(best_plate, best_score, best_char_scores, cluster_size)`.
+/// Groups similar readings and returns the most confident one of the largest
+/// group.
 pub fn cluster_representative(
     plates: &[PlateObservation],
     cluster_threshold: f64,
-) -> Option<(String, f64, Vec<f64>, usize)> {
-    if plates.is_empty() {
-        return None;
-    }
-
+) -> Option<&PlateObservation> {
     let mut clusters: Vec<Vec<&PlateObservation>> = Vec::new();
-    for obs in plates {
-        let mut placed = false;
-        for cluster in &mut clusters {
-            if jaro_winkler_similarity(&obs.plate, &cluster[0].plate, 0.1) >= cluster_threshold {
-                cluster.push(obs);
-                placed = true;
-                break;
-            }
-        }
-        if !placed {
-            clusters.push(vec![obs]);
+    for plate in plates {
+        let fits = |cluster: &&mut Vec<&PlateObservation>| {
+            let total: f64 = cluster
+                .iter()
+                .map(|p| jaro_winkler_similarity(&plate.plate, &p.plate, 0.1))
+                .sum();
+            total / cluster.len() as f64 >= cluster_threshold
+        };
+        match clusters.iter_mut().find(fits) {
+            Some(cluster) => cluster.push(plate),
+            None => clusters.push(vec![plate]),
         }
     }
 
-    let best_cluster = clusters.into_iter().max_by(|a, b| {
-        let avg_a = a.iter().map(|p| p.score).sum::<f64>() / a.len() as f64;
-        let avg_b = b.iter().map(|p| p.score).sum::<f64>() / b.len() as f64;
-        a.len().cmp(&b.len()).then_with(|| avg_a.total_cmp(&avg_b))
+    // max_by keeps the last of equals and the first one seen should win
+    let best = |cluster: &[&PlateObservation]| cluster.iter().map(|p| p.score).fold(0.0, f64::max);
+    let cluster = clusters.iter().rev().max_by(|a, b| {
+        a.len()
+            .cmp(&b.len())
+            .then_with(|| best(a).total_cmp(&best(b)))
     })?;
-
-    let count = best_cluster.len();
-    // Pick the highest-scoring observation (preferring frequency of exact string, then score).
-    let mut freq: HashMap<&str, (usize, f64, &PlateObservation)> = HashMap::new();
-    for obs in &best_cluster {
-        let entry = freq
-            .entry(obs.plate.as_str())
-            .or_insert((0, obs.score, obs));
-        entry.0 += 1;
-        if obs.score > entry.1 {
-            entry.1 = obs.score;
-            entry.2 = obs;
-        }
-    }
-
-    let (_, _, best) = freq
-        .into_values()
-        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))?;
-
-    Some((
-        best.plate.clone(),
-        best.score,
-        best.char_scores.clone(),
-        count,
-    ))
+    cluster
+        .iter()
+        .rev()
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .copied()
 }
 
 /// Apply configured character replacement rules (`pattern -> replacement`).
@@ -163,9 +146,9 @@ pub fn apply_replace_rules(plate: &str, rules: &[(String, String)]) -> String {
             continue;
         }
         if let Ok(re) = Regex::new(pat) {
-            out = re.replace_all(&out, rep.as_str()).into_owned();
-        } else {
-            out = out.replace(pat, rep);
+            let rep = rep.replace('$', "$$");
+            let rep = PYTHON_GROUP.replace_all(&rep, "$${$1$2}");
+            out = re.replace_all(&out, rep.as_ref()).into_owned();
         }
     }
     out
@@ -178,7 +161,7 @@ pub fn passes_plate_filters(plate: &str, min_length: usize, format_regex: Option
     }
     if let Some(pat) = format_regex
         && !pat.is_empty()
-        && let Ok(re) = Regex::new(pat)
+        && let Ok(re) = Regex::new(&format!("^(?:{pat})$"))
         && !re.is_match(plate)
     {
         return false;
@@ -193,35 +176,24 @@ pub fn match_known_plate(
     known_plates: &HashMap<String, Vec<String>>,
     match_distance: usize,
 ) -> Option<String> {
-    let mut best_match: Option<(usize, String)> = None;
-
-    for (label, patterns) in known_plates {
-        for pat in patterns {
-            if pat == plate {
-                return Some(label.clone());
-            }
-            if pat.contains('*') || pat.contains('[') || pat.contains('^') || pat.contains('$') {
-                if let Ok(re) = Regex::new(pat)
-                    && re.is_match(plate)
-                {
-                    return Some(label.clone());
-                }
-                continue;
-            }
-            let dist = levenshtein_distance(plate, pat);
-            if dist <= match_distance {
-                let replace = match &best_match {
-                    None => true,
-                    Some((best_d, _)) => dist < *best_d,
-                };
-                if replace {
-                    best_match = Some((dist, label.clone()));
-                }
-            }
-        }
+    let mut labels: Vec<&String> = known_plates.keys().collect();
+    labels.sort();
+    let matches = |pat: &String| {
+        Regex::new(&format!("^(?:{pat})$")).map_or(pat == plate, |re| re.is_match(plate))
+    };
+    if let Some(label) = labels
+        .iter()
+        .find(|l| known_plates[**l].iter().any(matches))
+    {
+        return Some((*label).clone());
     }
-
-    best_match.map(|(_, label)| label)
+    labels
+        .into_iter()
+        .flat_map(|label| known_plates[label].iter().map(move |pat| (label, pat)))
+        .map(|(label, pat)| (levenshtein_distance(plate, pat), label))
+        .filter(|(distance, _)| *distance <= match_distance)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, label)| label.clone())
 }
 
 #[cfg(test)]
@@ -237,31 +209,11 @@ mod tests {
     }
 
     #[test]
-    fn cluster_picks_dominant_variant() {
-        let obs = vec![
-            PlateObservation {
-                plate: "ABC123".into(),
-                score: 0.91,
-                char_scores: vec![0.9; 6],
-                area: 1000.0,
-            },
-            PlateObservation {
-                plate: "ABC123".into(),
-                score: 0.95,
-                char_scores: vec![0.95; 6],
-                area: 1200.0,
-            },
-            PlateObservation {
-                plate: "XYZ999".into(),
-                score: 0.99,
-                char_scores: vec![0.99; 6],
-                area: 1200.0,
-            },
-        ];
-        let (plate, score, _, count) = cluster_representative(&obs, 0.85).unwrap();
-        assert_eq!(plate, "ABC123");
-        assert!((score - 0.95).abs() < 1e-9);
-        assert_eq!(count, 2);
+    fn rules_and_formats_follow_python_regex() {
+        let rules = [(r"(\w{3}) (\d+)".to_string(), r"\1-\2$".to_string())];
+        assert_eq!(apply_replace_rules("ABC 123", &rules), "ABC-123$");
+        assert!(passes_plate_filters("AB 12", 4, Some(r"[A-Z]{2} \d{2}")));
+        assert!(!passes_plate_filters("AB 123", 4, Some(r"[A-Z]{2} \d{2}")));
     }
 
     #[test]

@@ -17,13 +17,15 @@ use crate::embeddings::{
     EmbeddingsDb, EmbeddingsService, SearchStatsFile, ZScoreNormalization, cosine_distance,
     deserialize_f32_le,
 };
-use crate::face::{FaceConfigureParams, FaceEngine, FaceProcessMode, FaceProcessShmParams};
-use crate::lpr::LprEngine;
-use crate::lpr::matcher::{
-    PlateObservation, apply_replace_rules, cluster_representative, jaro_winkler_similarity,
-    match_known_plate, passes_plate_filters,
+use crate::face::{
+    FaceConfigureParams, FaceEngine, FaceProcessMode, FaceProcessShmParams, ShmCropReader, crop_rgb,
 };
-use crate::shm::Frames;
+use crate::lpr::matcher::{
+    PlateObservation, cluster_representative, jaro_winkler_similarity, match_known_plate,
+    passes_plate_filters,
+};
+use crate::lpr::{LprEngine, OcrOptions, swap_red_blue};
+use crate::track::image::{Image, Interpolation, resize};
 use crate::whisper::{WhisperBackend, WhisperWavRequest};
 
 use super::config::{
@@ -905,7 +907,8 @@ pub struct LprProcessor {
     config: LprConfig,
     engine: Arc<LprEngine>,
     metrics: Arc<MaintainerMetrics>,
-    shm_frames: Frames,
+    shm_frames: ShmCropReader,
+    clips_dir: PathBuf,
     tracks: HashMap<String, PlateTrackState>,
 }
 
@@ -915,6 +918,7 @@ impl LprProcessor {
         engine: Arc<LprEngine>,
         metrics: Arc<MaintainerMetrics>,
         shm_dir: PathBuf,
+        clips_dir: PathBuf,
     ) -> Self {
         if config.enabled
             && let Ok(devices) = engine.ensure_loaded()
@@ -927,7 +931,8 @@ impl LprProcessor {
             config,
             engine,
             metrics,
-            shm_frames: Frames::new(&shm_dir),
+            shm_frames: ShmCropReader::new(shm_dir),
+            clips_dir,
             tracks: HashMap::new(),
         }
     }
@@ -947,6 +952,7 @@ impl LprProcessor {
         &mut self,
         obj_data: &Value,
         frame_name: &str,
+        frame_time: Option<f64>,
         cam_cfg: &CameraMaintainerConfig,
         ipc: &MaintainerIpc,
     ) {
@@ -956,83 +962,73 @@ impl LprProcessor {
         let Some(object_id) = obj_data.get("id").and_then(Value::as_str) else {
             return;
         };
-        let label = obj_data
-            .get("label")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !matches!(label, "car" | "motorcycle" | "bus" | "license_plate") {
+        let label = obj_data["label"].as_str().unwrap_or_default();
+        let native = label == "license_plate";
+        if !native && !self.config.objects.iter().any(|l| l == label) {
+            return;
+        }
+        if !worth_reading(obj_data, cam_cfg) {
             return;
         }
         let Some(obj_box) = parse_box(obj_data.get("box")) else {
             return;
         };
 
-        let yuv_len = cam_cfg.detect_width * cam_cfg.detect_height * 3 / 2;
-        let Ok(yuv) = self.shm_frames.get(frame_name, yuv_len) else {
-            return;
-        };
-        let yuv_copy = yuv.to_vec();
-
-        let mut plate_box = if label == "license_plate" {
-            Some(obj_box)
-        } else {
-            obj_data
-                .get("current_attributes")
-                .and_then(Value::as_array)
-                .and_then(|attrs| {
-                    attrs.iter().find_map(|a| {
-                        (a.get("label").and_then(Value::as_str) == Some("license_plate"))
-                            .then(|| parse_box(a.get("box")))
-                            .flatten()
-                    })
-                })
-        };
-
-        if plate_box.is_none() {
-            let Some(veh_crop) = yuv_i420_crop_rgb(
-                &yuv_copy,
-                cam_cfg.detect_width,
-                cam_cfg.detect_height,
-                obj_box,
-            ) else {
+        let (plate, plate_box) = if cam_cfg.objects_track.iter().any(|l| l == "license_plate") {
+            let found = if native {
+                Some(obj_box)
+            } else {
+                best_plate_attribute(obj_data)
+            };
+            let Some([x1, y1, x2, y2]) = found else {
                 return;
             };
-            let t0 = Instant::now();
-            if let Ok(Some(rel)) = self
-                .engine
-                .detect_plate_box(&veh_crop, self.config.detection_threshold)
-            {
-                self.metrics.record_yolov9_lpr(t0.elapsed().as_secs_f64());
-                plate_box = Some([
-                    obj_box[0] + rel[0],
-                    obj_box[1] + rel[1],
-                    obj_box[0] + rel[2],
-                    obj_box[1] + rel[3],
-                ]);
+            if box_area([x1, y1, x2, y2]) < cam_cfg.lpr_min_area {
+                return;
             }
-        }
-
-        let Some(pbox) = plate_box else {
-            return;
+            let (dx, dy) = (f64::from(x2 - x1) * 0.1, f64::from(y2 - y1) * 0.1);
+            let expanded = [
+                (f64::from(x1) - dx).max(0.0) as i32,
+                (f64::from(y1) - dy).max(0.0) as i32,
+                (f64::from(x2) + dx).min(cam_cfg.detect_width as f64) as i32,
+                (f64::from(y2) + dy).min(cam_cfg.detect_height as f64) as i32,
+            ];
+            let Some((plate, _)) = self.read_bgr(frame_name, frame_time, cam_cfg, expanded) else {
+                return;
+            };
+            (plate, expanded)
+        } else {
+            let Some((mut vehicle, origin)) =
+                self.read_bgr(frame_name, frame_time, cam_cfg, obj_box)
+            else {
+                return;
+            };
+            self.black_out_masked(&mut vehicle, origin, cam_cfg);
+            let vehicle = doubled(&vehicle);
+            let Some(found) = self.detect_plate(&vehicle) else {
+                return;
+            };
+            // the vehicle was doubled in both directions
+            if box_area(found) < cam_cfg.lpr_min_area * 4 {
+                return;
+            }
+            let plate_box = [
+                origin[0] + found[0] / 2,
+                origin[1] + found[1] / 2,
+                origin[0] + found[2] / 2,
+                origin[1] + found[3] / 2,
+            ];
+            (crop_rgb(&vehicle, found), plate_box)
         };
-        let area = ((pbox[2] - pbox[0]).max(0) as i64) * ((pbox[3] - pbox[1]).max(0) as i64);
-        if area < cam_cfg.lpr_min_area.max(self.config.min_area) {
+        if plate.data.is_empty() {
             return;
         }
-
-        let Some(plate_crop) =
-            yuv_i420_crop_rgb(&yuv_copy, cam_cfg.detect_width, cam_cfg.detect_height, pbox)
-        else {
-            return;
-        };
         self.recognize_and_publish(
             Some(object_id),
-            &plate_crop,
+            &doubled(&plate),
             None,
-            pbox,
-            area as f64,
+            plate_box,
             cam_cfg,
-            false,
             ipc,
         );
     }
@@ -1040,95 +1036,124 @@ impl LprProcessor {
     pub fn process_dedicated_frame(
         &mut self,
         frame_name: &str,
+        frame_time: Option<f64>,
         cam_cfg: &CameraMaintainerConfig,
         ipc: &MaintainerIpc,
     ) {
         if !self.config.enabled || !cam_cfg.lpr_enabled {
             return;
         }
-        let yuv_len = cam_cfg.detect_width * cam_cfg.detect_height * 3 / 2;
-        let Ok(yuv) = self.shm_frames.get(frame_name, yuv_len) else {
-            return;
-        };
-        let yuv_copy = yuv.to_vec();
-        let full_box = [
+        let whole = [
             0,
             0,
             cam_cfg.detect_width as i32,
             cam_cfg.detect_height as i32,
         ];
-        let Some(full_rgb) = yuv_i420_crop_rgb(
-            &yuv_copy,
-            cam_cfg.detect_width,
-            cam_cfg.detect_height,
-            full_box,
-        ) else {
+        let Some((frame, origin)) = self.read_bgr(frame_name, frame_time, cam_cfg, whole) else {
             return;
         };
-        let t0 = Instant::now();
-        let Ok(Some(pbox)) = self
-            .engine
-            .detect_plate_box(&full_rgb, self.config.detection_threshold)
-        else {
+        let mut masked = frame.clone();
+        self.black_out_masked(&mut masked, origin, cam_cfg);
+        let Some(plate_box) = self.detect_plate(&masked) else {
             return;
         };
-        self.metrics.record_yolov9_lpr(t0.elapsed().as_secs_f64());
-
-        let area = ((pbox[2] - pbox[0]).max(0) as i64) * ((pbox[3] - pbox[1]).max(0) as i64);
-        if area < cam_cfg.lpr_min_area.max(self.config.min_area) {
+        let plate = crop_rgb(&masked, plate_box);
+        if box_area(plate_box) < cam_cfg.lpr_min_area || plate.data.is_empty() {
             return;
         }
-        let Some(plate_crop) =
-            yuv_i420_crop_rgb(&yuv_copy, cam_cfg.detect_width, cam_cfg.detect_height, pbox)
-        else {
-            return;
-        };
-
-        self.recognize_and_publish(
-            None,
-            &plate_crop,
-            Some(&full_rgb),
-            pbox,
-            area as f64,
-            cam_cfg,
-            true,
-            ipc,
-        );
+        self.recognize_and_publish(None, &doubled(&plate), Some(frame), plate_box, cam_cfg, ipc);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn read_bgr(
+        &mut self,
+        frame_name: &str,
+        frame_time: Option<f64>,
+        cam_cfg: &CameraMaintainerConfig,
+        bbox: [i32; 4],
+    ) -> Option<(Image, [i32; 4])> {
+        let read = self.shm_frames.read_crop(
+            Some(frame_name),
+            Some(&cam_cfg.name),
+            frame_time,
+            cam_cfg.detect_width,
+            cam_cfg.detect_height,
+            bbox,
+        );
+        let (mut image, bbox) = read.ok().flatten()?;
+        if image.data.is_empty() {
+            return None;
+        }
+        swap_red_blue(&mut image);
+        Some((image, bbox))
+    }
+
+    fn black_out_masked(
+        &mut self,
+        image: &mut Image,
+        origin: [i32; 4],
+        cam_cfg: &CameraMaintainerConfig,
+    ) {
+        let Some(mask) = &cam_cfg.motion_mask else {
+            return;
+        };
+        let masked = mask.decode(cam_cfg.detect_width * cam_cfg.detect_height);
+        for (i, px) in image.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let x = origin[0] as usize + i % image.width;
+            let y = origin[1] as usize + i / image.width;
+            if masked[y * cam_cfg.detect_width + x] {
+                *px = [0; 3];
+            }
+        }
+    }
+
+    fn detect_plate(&self, image: &Image) -> Option<[i32; 4]> {
+        let started = Instant::now();
+        let found = self
+            .engine
+            .detect_plate_box(image, self.config.detection_threshold);
+        self.metrics
+            .record_yolov9_lpr(started.elapsed().as_secs_f64());
+        found.unwrap_or_else(|e| {
+            crate::warning!("License plate detection failed: {e}");
+            None
+        })
+    }
+
     fn recognize_and_publish(
         &mut self,
         object_id: Option<&str>,
-        plate_crop: &RgbImage,
-        full_frame_rgb: Option<&RgbImage>,
+        plate_image: &Image,
+        full_frame: Option<Image>,
         plate_box: [i32; 4],
-        area: f64,
         cam_cfg: &CameraMaintainerConfig,
-        dedicated: bool,
         ipc: &MaintainerIpc,
     ) {
-        let enh = if cam_cfg.lpr_enhancement > 0 {
-            cam_cfg.lpr_enhancement
-        } else {
-            self.config.enhancement
+        let dedicated = object_id.is_none();
+        let save_dir = self.config.debug_save_plates.then(|| {
+            self.clips_dir
+                .join("lpr")
+                .join(&cam_cfg.name)
+                .join(object_id.unwrap_or("dedicated-lpr"))
+        });
+        let started = Instant::now();
+        let read = self.engine.recognize_plate_crop(
+            plate_image,
+            &OcrOptions {
+                enhancement: cam_cfg.lpr_enhancement,
+                threshold: self.config.recognition_threshold,
+                replace_rules: &self.config.replace_rules,
+                save_dir: save_dir.as_deref(),
+            },
+        );
+        self.metrics.record_alpr(started.elapsed().as_secs_f64());
+        let (plate, score) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => return,
+            Err(e) => {
+                crate::warning!("License plate recognition failed: {e}");
+                return;
+            }
         };
-        let t0 = Instant::now();
-        let Ok(Some((raw_plate, char_scores))) = self.engine.recognize_plate_crop(plate_crop, enh)
-        else {
-            return;
-        };
-        self.metrics.record_alpr(t0.elapsed().as_secs_f64());
-
-        let plate = apply_replace_rules(&raw_plate, &self.config.replace_rules);
-        let score = if char_scores.is_empty() {
-            0.0
-        } else {
-            char_scores.iter().sum::<f64>() / char_scores.len() as f64
-        };
-        if score < self.config.recognition_threshold {
-            return;
-        }
 
         let now = now_unix_secs();
 
@@ -1191,18 +1216,15 @@ impl LprProcessor {
                 dedicated,
             });
         track.last_seen = now;
-        track.observations.push(PlateObservation {
-            plate,
-            score,
-            char_scores,
-            area,
-        });
+        track.observations.push(PlateObservation { plate, score });
+        let keep = ((cam_cfg.detect_fps * 5.0) as usize).max(1);
+        let excess = track.observations.len().saturating_sub(keep);
+        track.observations.drain(..excess);
 
-        let Some((best_plate, best_score, _, _)) =
-            cluster_representative(&track.observations, 0.85)
-        else {
+        let Some(best) = cluster_representative(&track.observations, 0.85) else {
             return;
         };
+        let (best_plate, best_score) = (best.plate.clone(), best.score);
 
         if !passes_plate_filters(
             &best_plate,
@@ -1250,8 +1272,13 @@ impl LprProcessor {
 
         if dedicated
             && !cam_cfg.objects_track.iter().any(|l| l == "license_plate")
-            && let Some(rgb) = full_frame_rgb
+            && let Some(mut frame) = full_frame
         {
+            swap_red_blue(&mut frame);
+            let (w, h) = (frame.width as u32, frame.height as u32);
+            let Some(rgb) = RgbImage::from_raw(w, h, frame.data) else {
+                return;
+            };
             let mut jpeg_buf = std::io::Cursor::new(Vec::new());
             if rgb.write_to(&mut jpeg_buf, ImageFormat::Jpeg).is_ok() {
                 let b64 = BASE64.encode(jpeg_buf.into_inner());
@@ -1703,49 +1730,78 @@ fn save_training_webp(dir: &Path, filename: &str, rgb: &[u8], w: u32, h: u32, ma
     }
 }
 
-/// Crop an `[x1, y1, x2, y2]` box out of a planar YUV420p (I420) frame directly to RGB.
-fn yuv_i420_crop_rgb(yuv: &[u8], width: usize, height: usize, bbox: [i32; 4]) -> Option<RgbImage> {
-    let x1 = bbox[0].clamp(0, width as i32) as usize;
-    let y1 = bbox[1].clamp(0, height as i32) as usize;
-    let x2 = bbox[2].clamp(0, width as i32) as usize;
-    let y2 = bbox[3].clamp(0, height as i32) as usize;
-    if x2 <= x1 || y2 <= y1 || yuv.len() < width * height * 3 / 2 {
-        return None;
+const STATIONARY_SCAN_SECONDS: f64 = 5.0;
+
+/// Skips moving objects that aren't confirmed yet, and parked ones after a
+/// few seconds.
+fn worth_reading(obj_data: &Value, cam_cfg: &CameraMaintainerConfig) -> bool {
+    if !obj_data["stationary"].as_bool().unwrap_or(false) {
+        return obj_data["position_changes"].as_i64().unwrap_or(0) != 0;
     }
+    let still = obj_data["motionless_count"].as_i64().unwrap_or(0) - cam_cfg.stationary_threshold;
+    still as f64 / cam_cfg.detect_fps.max(1.0) <= STATIONARY_SCAN_SECONDS
+}
 
-    let cw = x2 - x1;
-    let ch = y2 - y1;
-    let y_plane = width * height;
-    let uv_w = width / 2;
-    let uv_plane = uv_w * (height / 2);
-    let mut rgb = vec![0u8; cw * ch * 3];
+fn best_plate_attribute(obj_data: &Value) -> Option<[i32; 4]> {
+    let score = |a: &&Value| a["score"].as_f64().unwrap_or(0.0);
+    obj_data["current_attributes"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["label"] == "license_plate")
+        .max_by(|a, b| score(a).total_cmp(&score(b)))
+        .and_then(|a| parse_box(a.get("box")))
+}
 
-    for dy in 0..ch {
-        let sy = y1 + dy;
-        let uv_y = sy / 2;
-        for dx in 0..cw {
-            let sx = x1 + dx;
-            let y_val = yuv[sy * width + sx] as f32;
-            let uv_idx = uv_y * uv_w + (sx / 2);
-            let u_val = yuv[y_plane + uv_idx] as f32 - 128.0;
-            let v_val = yuv[y_plane + uv_plane + uv_idx] as f32 - 128.0;
+fn box_area(b: [i32; 4]) -> i64 {
+    i64::from((b[2] - b[0]).max(0)) * i64::from((b[3] - b[1]).max(0))
+}
 
-            let r = (y_val + 1.402 * v_val).clamp(0.0, 255.0) as u8;
-            let g = (y_val - 0.344136 * u_val - 0.714136 * v_val).clamp(0.0, 255.0) as u8;
-            let b = (y_val + 1.772 * u_val).clamp(0.0, 255.0) as u8;
-            let out_idx = (dy * cw + dx) * 3;
-            rgb[out_idx] = r;
-            rgb[out_idx + 1] = g;
-            rgb[out_idx + 2] = b;
-        }
-    }
-
-    RgbImage::from_raw(cw as u32, ch as u32, rgb)
+fn doubled(image: &Image) -> Image {
+    resize(
+        image,
+        image.width * 2,
+        image.height * 2,
+        Interpolation::Linear,
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::training_filename;
+    use serde_json::json;
+
+    use super::super::config::CameraMaintainerConfig;
+    use super::{best_plate_attribute, training_filename, worth_reading};
+
+    #[test]
+    fn plates_are_read_while_a_vehicle_moves_and_shortly_after() {
+        let cam = CameraMaintainerConfig {
+            detect_fps: 5.0,
+            stationary_threshold: 50,
+            ..Default::default()
+        };
+        let read = |stationary: bool, changes: i64, motionless: i64| {
+            let object = json!({
+                "stationary": stationary,
+                "position_changes": changes,
+                "motionless_count": motionless,
+            });
+            worth_reading(&object, &cam)
+        };
+        assert!(!read(false, 0, 0));
+        assert!(read(false, 1, 0));
+        assert!(read(true, 1, 75));
+        assert!(!read(true, 1, 76));
+    }
+
+    #[test]
+    fn the_most_confident_plate_attribute_wins() {
+        let object = json!({"current_attributes": [
+            {"label": "license_plate", "score": 0.6, "box": [1, 1, 2, 2]},
+            {"label": "license_plate", "score": 0.9, "box": [3, 3, 4, 4]},
+            {"label": "ups", "score": 0.99, "box": [5, 5, 6, 6]},
+        ]});
+        assert_eq!(best_plate_attribute(&object), Some([3, 3, 4, 4]));
+    }
 
     #[test]
     fn training_filename_matches_face_library_layout() {
