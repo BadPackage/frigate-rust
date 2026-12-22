@@ -166,7 +166,7 @@ A name stays on a tracked person after their face turns away. When the tracker l
 
 This is a guess based on position, not a biometric match: someone else who appears exactly where a remembered person was can get their name until a face is read. Do not use a remembered name to unlock doors or disarm alarms.
 
-To see it, turn on **Show person tracking** in a camera's live view, or open the **People** page for movement paths and past visits.
+To see it, turn on **Show person tracking** in a camera's live view, or open the **People** page for a movement map and past visits. Pick a visit to play its recording there.
 
 ## Creating a Robust Training Set
 

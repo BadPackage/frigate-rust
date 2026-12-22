@@ -12,10 +12,9 @@ const FAINTEST = 0.12;
 
 type MovementHeatmapProps = {
   cells: Float32Array;
-  dimmed: boolean;
 };
 
-function MovementHeatmap({ cells, dimmed }: MovementHeatmapProps) {
+function MovementHeatmap({ cells }: MovementHeatmapProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -40,8 +39,7 @@ function MovementHeatmap({ cells, dimmed }: MovementHeatmapProps) {
       ref={canvasRef}
       width={HEAT_COLUMNS}
       height={HEAT_ROWS}
-      className="absolute inset-0 size-full transition-opacity"
-      style={{ opacity: dimmed ? 0.25 : 1 }}
+      className="absolute inset-0 size-full"
       data-testid="movement-heatmap"
     />
   );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import useSWR from "swr";
@@ -8,6 +8,7 @@ import TimeAgo from "@/components/dynamic/TimeAgo";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import MovementHeatmap from "@/components/overlay/MovementHeatmap";
 import PersonPath from "@/components/overlay/PersonPath";
+import { GenericVideoPlayer } from "@/components/player/GenericVideoPlayer";
 import { Button } from "@/components/ui/button";
 import Heading from "@/components/ui/heading";
 import {
@@ -19,11 +20,13 @@ import {
 import { useAllowedCameras } from "@/hooks/use-allowed-cameras";
 import { useCameraPeople } from "@/hooks/use-camera-people";
 import { useFormattedTimestamp, useTimeFormat } from "@/hooks/use-date-utils";
+import { useUserPersistence } from "@/hooks/use-user-persistence";
 import { cn } from "@/lib/utils";
-import { LuExternalLink } from "react-icons/lu";
+import { LuExternalLink, LuMap, LuPlay, LuRoute } from "react-icons/lu";
 import { Event } from "@/types/event";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { PersonCandidate } from "@/types/people";
+import { REVIEW_PADDING } from "@/types/review";
 import {
   heatmap,
   mergeVisits,
@@ -65,7 +68,9 @@ export default function People() {
   const camera = selectedCamera ?? cameras[0];
   const [range, setRange] = useState<Range>("day");
   const [person, setPerson] = useState<string>();
-  const [visitId, setVisitId] = useState<string>();
+  const [playing, setPlaying] = useState<PersonVisit>();
+  const [showPath, setShowPath] = useUserPersistence("people-show-path", false);
+  const stageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     document.title = t("documentTitle");
@@ -130,11 +135,6 @@ export default function People() {
       ),
     [shown],
   );
-  const selected = shown.find((visit) => visit.id === visitId);
-  const selectedPaths = useMemo(
-    () => selected?.paths.map(smoothPath) ?? [],
-    [selected],
-  );
 
   if (!config) {
     return (
@@ -153,7 +153,7 @@ export default function People() {
   const { width, height } = config.cameras[camera].detect;
 
   return (
-    <div className="scrollbar-container flex size-full flex-col gap-4 overflow-y-auto p-2 md:p-4">
+    <div className="scrollbar-container flex size-full flex-col gap-3 overflow-y-auto p-2 md:p-4 lg:overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Heading as="h3" className="my-0">
           {t("title")}
@@ -164,7 +164,7 @@ export default function People() {
             onValueChange={(value) => {
               setSelectedCamera(value);
               setPerson(undefined);
-              setVisitId(undefined);
+              setPlaying(undefined);
             }}
           >
             <SelectTrigger className="w-44" aria-label={t("camera")}>
@@ -195,95 +195,161 @@ export default function People() {
         </div>
       </div>
 
-      <div className="flex flex-col gap-4 lg:flex-row">
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
+      <div className="flex flex-col gap-3 lg:min-h-0 lg:flex-1 lg:flex-row lg:gap-4">
+        <div className="flex min-w-0 flex-col gap-2 lg:flex-1">
           <div
-            className="relative w-full overflow-hidden rounded-lg bg-black md:rounded-2xl"
-            style={{ aspectRatio: `${width || 16} / ${height || 9}` }}
+            ref={stageRef}
+            className="flex items-center justify-center lg:[container-type:size] lg:min-h-0 lg:flex-1"
+            style={
+              { "--ratio": (width || 16) / (height || 9) } as CSSProperties
+            }
           >
-            <img
-              className="absolute inset-0 size-full"
-              src={`${baseUrl}api/${camera}/latest.jpg?h=720&t=${now}`}
-              alt=""
-            />
-            <MovementHeatmap cells={heat} dimmed={selected != undefined} />
-            {selected && (
-              <svg
-                className="absolute inset-0 size-full"
-                viewBox="0 0 1 1"
-                preserveAspectRatio="none"
-                data-testid="visit-path"
-              >
-                {selectedPaths.map((path, i) => (
-                  <PersonPath key={i} path={path} color="black" width={6} />
-                ))}
-                {selectedPaths.map((path, i) => (
-                  <PersonPath
-                    key={i}
-                    path={path}
-                    color={personColor(selected.name)}
-                    width={3}
+            <div
+              className="relative aspect-(--ratio) w-[min(100%,calc(50dvh*var(--ratio)))] overflow-hidden rounded-lg bg-black md:rounded-2xl lg:w-[min(100cqw,calc(100cqh*var(--ratio)))]"
+              data-testid="people-stage"
+            >
+              {playing ? (
+                <VisitPlayer
+                  key={playing.id}
+                  camera={camera}
+                  visit={playing}
+                  showPath={showPath ?? false}
+                />
+              ) : (
+                <>
+                  <img
+                    className="absolute inset-0 size-full"
+                    src={`${baseUrl}api/${camera}/latest.jpg?h=720&t=${now}`}
+                    alt=""
                   />
-                ))}
-              </svg>
+                  <MovementHeatmap cells={heat} />
+                </>
+              )}
+            </div>
+          </div>
+          <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 text-sm">
+            {playing ? (
+              <>
+                <VisitLabel visit={playing} config={config} />
+                <Button
+                  size="sm"
+                  className="ml-auto gap-2"
+                  variant={showPath ? "select" : "default"}
+                  aria-pressed={showPath ?? false}
+                  onClick={() => setShowPath(!showPath)}
+                >
+                  <LuRoute className="size-4" />
+                  {t("showPath")}
+                </Button>
+                <Button
+                  size="sm"
+                  className="gap-2"
+                  onClick={() => setPlaying(undefined)}
+                >
+                  <LuMap className="size-4" />
+                  {t("backToMap")}
+                </Button>
+              </>
+            ) : (
+              <p className="text-muted-foreground">{t("mapHint")}</p>
             )}
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant={person === undefined ? "select" : "default"}
-              onClick={() => setPerson(undefined)}
-            >
-              {t("everyone")}
-            </Button>
-            {names.map((name) => (
-              <Button
-                key={name}
-                size="sm"
-                className="gap-2"
-                variant={person === name ? "select" : "default"}
-                onClick={() => setPerson(name)}
-              >
-                <span
-                  className="size-2.5 rounded-full"
-                  style={{ backgroundColor: personColor(name) }}
-                />
-                {name || t("unknown")}
-              </Button>
-            ))}
-          </div>
-          <p className="text-sm text-muted-foreground">{t("mapHint")}</p>
         </div>
 
-        <div className="flex w-full flex-col gap-4 lg:w-96">
-          <section className="flex flex-col gap-2">
+        <div className="flex w-full flex-col gap-3 lg:min-h-0 lg:w-96">
+          <section className="flex flex-col gap-2 lg:max-h-[40%] lg:shrink-0">
             <Heading as="h4" className="my-0">
               {t("now")}
             </Heading>
-            <PeopleNow camera={camera} />
+            <div className="scrollbar-container flex flex-col gap-2 lg:min-h-0 lg:overflow-y-auto">
+              <PeopleNow camera={camera} />
+            </div>
           </section>
-          <section className="flex flex-col gap-2">
+          <section className="flex flex-col gap-2 lg:min-h-0 lg:flex-1">
             <Heading as="h4" className="my-0">
               {t("visits")}
             </Heading>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant={person === undefined ? "select" : "default"}
+                onClick={() => setPerson(undefined)}
+              >
+                {t("everyone")}
+              </Button>
+              {names.map((name) => (
+                <Button
+                  key={name}
+                  size="sm"
+                  className="gap-2"
+                  variant={person === name ? "select" : "default"}
+                  onClick={() => setPerson(name)}
+                >
+                  <span
+                    className="size-2.5 rounded-full"
+                    style={{ backgroundColor: personColor(name) }}
+                  />
+                  {name || t("unknown")}
+                </Button>
+              ))}
+            </div>
             {events && shown.length === 0 && (
               <p className="text-sm text-muted-foreground">{t("noVisits")}</p>
             )}
-            {shown.slice(0, VISIT_LIMIT).map((visit) => (
-              <Visit
-                key={visit.id}
-                visit={visit}
-                config={config}
-                selected={visit.id === visitId}
-                onSelect={() =>
-                  setVisitId(visit.id === visitId ? undefined : visit.id)
-                }
-              />
-            ))}
+            <div
+              className="scrollbar-container flex flex-col gap-1.5 p-0.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
+              data-testid="visit-list"
+            >
+              {shown.slice(0, VISIT_LIMIT).map((visit) => (
+                <Visit
+                  key={visit.id}
+                  visit={visit}
+                  config={config}
+                  selected={visit.id === playing?.id}
+                  onSelect={() => {
+                    setPlaying(visit);
+                    stageRef.current?.scrollIntoView({ block: "nearest" });
+                  }}
+                />
+              ))}
+            </div>
           </section>
         </div>
       </div>
     </div>
+  );
+}
+
+type VisitPlayerProps = {
+  camera: string;
+  visit: PersonVisit;
+  showPath: boolean;
+};
+
+function VisitPlayer({ camera, visit, showPath }: VisitPlayerProps) {
+  const paths = useMemo(() => visit.paths.map(smoothPath), [visit]);
+  const start = visit.start - REVIEW_PADDING;
+  const end = visit.end + REVIEW_PADDING;
+  return (
+    <GenericVideoPlayer
+      source={`${baseUrl}vod/${camera}/start/${start}/end/${end}/index.m3u8`}
+    >
+      {showPath && (
+        <svg
+          className="pointer-events-none absolute inset-0 z-10 size-full"
+          viewBox="0 0 1 1"
+          preserveAspectRatio="none"
+          data-testid="visit-path"
+        >
+          {paths.map((path, i) => (
+            <PersonPath key={i} path={path} color="black" width={5} />
+          ))}
+          {paths.map((path, i) => (
+            <PersonPath key={i} path={path} color={personColor(visit.name)} />
+          ))}
+        </svg>
+      )}
+    </GenericVideoPlayer>
   );
 }
 
@@ -351,7 +417,7 @@ function PersonCard({
   return (
     <div
       className={cn(
-        "flex flex-col gap-1.5 rounded-lg bg-secondary p-3 text-sm",
+        "flex flex-col gap-1.5 rounded-lg bg-secondary p-2 text-sm",
         faded && "opacity-70",
       )}
     >
@@ -362,10 +428,14 @@ function PersonCard({
       {likelihood != null && (
         <Likelihood value={likelihood} color={personColor(name)} />
       )}
-      {detail && <div className="text-muted-foreground">{detail}</div>}
-      {time != undefined && (
-        <div className="text-muted-foreground">
-          {timeLabel} <TimeAgo time={time * 1000} dense />
+      {(detail || time != undefined) && (
+        <div className="flex flex-wrap justify-between gap-x-2 text-muted-foreground">
+          {detail && <span>{detail}</span>}
+          {time != undefined && (
+            <span>
+              {timeLabel} <TimeAgo time={time * 1000} dense />
+            </span>
+          )}
         </div>
       )}
       {candidates.map((candidate) => (
@@ -400,16 +470,12 @@ function Likelihood({ value, color }: { value: number; color: string }) {
   );
 }
 
-function Visit({
+function VisitLabel({
   visit,
   config,
-  selected,
-  onSelect,
 }: {
   visit: PersonVisit;
   config: FrigateConfig;
-  selected: boolean;
-  onSelect: () => void;
 }) {
   const { t } = useTranslation(["views/people", "common"]);
   const timeFormat = useTimeFormat(config);
@@ -423,9 +489,40 @@ function Visit({
   const minutes = Math.max(Math.round((visit.end - visit.start) / 60), 1);
 
   return (
+    <>
+      <span
+        className="size-2.5 shrink-0 rounded-full"
+        style={{ backgroundColor: personColor(visit.name) }}
+      />
+      <span className="truncate font-medium">{visit.name ?? t("unknown")}</span>
+      {visit.score != null && (
+        <span className="text-muted-foreground">
+          {Math.round(visit.score * 100)}%
+        </span>
+      )}
+      <span className="whitespace-nowrap text-muted-foreground">
+        {time} · {t("minutes", { minutes })}
+      </span>
+    </>
+  );
+}
+
+function Visit({
+  visit,
+  config,
+  selected,
+  onSelect,
+}: {
+  visit: PersonVisit;
+  config: FrigateConfig;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const { t } = useTranslation(["views/people"]);
+  return (
     <div
       className={cn(
-        "flex items-center rounded-lg bg-secondary text-sm",
+        "flex shrink-0 items-center rounded-lg bg-secondary text-sm",
         selected && "outline-2 outline-selected",
       )}
     >
@@ -435,21 +532,8 @@ function Visit({
         aria-pressed={selected}
         onClick={onSelect}
       >
-        <span
-          className="size-2.5 shrink-0 rounded-full"
-          style={{ backgroundColor: personColor(visit.name) }}
-        />
-        <span className="truncate font-medium">
-          {visit.name ?? t("unknown")}
-        </span>
-        {visit.score != null && (
-          <span className="text-muted-foreground">
-            {Math.round(visit.score * 100)}%
-          </span>
-        )}
-        <span className="ml-auto text-right text-muted-foreground">
-          {time} · {t("minutes", { minutes })}
-        </span>
+        <LuPlay className="size-4 shrink-0 text-muted-foreground" />
+        <VisitLabel visit={visit} config={config} />
       </button>
       <Link
         to={`/explore?event_id=${visit.id}`}

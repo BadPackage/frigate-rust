@@ -17,7 +17,9 @@
   "openInExplore": "Open in Explore",
   "noVisits": "Nobody was seen in this time",
   "noCameras": "No camera tracks people",
-  "mapHint": "Red is where people spent the most time, blue the least. Pick a visit to see its path.",
+  "mapHint": "Red is where people spent the most time, blue the least. Pick a visit to play it here.",
+  "showPath": "Show path",
+  "backToMap": "Back to map",
   "unavailable": "Person tracking is not available right now",
   "source": {
     "face": "Recognized by face",

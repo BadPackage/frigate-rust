@@ -96,25 +96,86 @@ test.describe("People page @medium @mobile", () => {
     await expect(page.getByText("Maybe Sam (41%)")).toBeVisible();
   });
 
-  test("joins split visits and draws only the picked path", async ({
+  test("joins split visits and plays the picked one in the page", async ({
     frigateApp,
   }) => {
     const { page } = frigateApp;
     const visits = page.locator('a[href^="/explore?event_id="]');
+    const heatmap = page.getByTestId("movement-heatmap");
     const paths = page.getByTestId("visit-path").locator("polyline");
-    await expect(page.getByTestId("movement-heatmap")).toBeVisible();
+    await expect(heatmap).toBeVisible();
     await expect(visits).toHaveCount(2);
-    await expect(paths).toHaveCount(0);
 
     await page.getByRole("button", { name: "Alex", exact: true }).click();
     await expect(visits).toHaveCount(1);
 
-    const visit = page.getByRole("button", { name: /Alex 93% .* 21 min/ });
-    await visit.click();
-    await expect(paths).toHaveCount(4);
-    await visit.click();
+    const playlist = page.waitForRequest(/\/vod\/front_door\/start\/.*m3u8/);
+    await page.getByRole("button", { name: /Alex 93% .* 21 min/ }).click();
+    const [, start, end] = (await playlist)
+      .url()
+      .match(/start\/([\d.]+)\/end\/([\d.]+)\//)!;
+    expect(Number(start)).toBeCloseTo(NOW - 7204, 1);
+    expect(Number(end)).toBeCloseTo(NOW - 5936, 1);
+    await expect(page).toHaveURL(/\/people$/);
+    await expect(heatmap).toHaveCount(0);
+
+    await page.locator("video").dispatchEvent("playing");
     await expect(paths).toHaveCount(0);
+    await page.getByRole("button", { name: "Show path" }).click();
+    await expect(paths).toHaveCount(4);
+
+    await page.getByRole("button", { name: "Back to map" }).click();
+    await expect(heatmap).toBeVisible();
+    await expect(page.locator("video")).toHaveCount(0);
   });
+});
+
+test.describe("People page size @medium @desktop", () => {
+  for (const [width, height] of [
+    [1920, 1080],
+    [1366, 650],
+    [1100, 600],
+  ]) {
+    test(`fits ${width}x${height} without scrolling the page`, async ({
+      frigateApp,
+    }) => {
+      test.skip(frigateApp.isMobile, "Phones scroll the page");
+      const { page } = frigateApp;
+      await page.setViewportSize({ width, height });
+      await frigateApp.installDefaults({
+        config: { face_recognition: { enabled: true } },
+        events: Array.from({ length: 40 }, (_, i) =>
+          visit(`e-${i}`, i % 2 ? "Alex" : "Sam", NOW - 2000 * (i + 1)),
+        ),
+      });
+      await mockPeople(page);
+      await frigateApp.goto("/people");
+
+      const list = page.getByTestId("visit-list");
+      await expect(page.getByText("Maybe Sam (41%)")).toBeAttached();
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight > el.clientHeight))
+        .toBe(true);
+      for (const box of [
+        await page.getByTestId("people-stage").boundingBox(),
+        await list.boundingBox(),
+      ]) {
+        expect(box!.height).toBeGreaterThan(100);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(height);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+      }
+      const pageScrolls = await page
+        .locator("#pageRoot > div")
+        .first()
+        .evaluate((el) => el.scrollHeight > el.clientHeight);
+      expect(pageScrolls).toBe(false);
+      if (process.env.PEOPLE_SHOTS) {
+        await page.screenshot({
+          path: `${process.env.PEOPLE_SHOTS}/${width}.png`,
+        });
+      }
+    });
+  }
 });
 
 test("person tracking can be turned on in the live view @medium @desktop", async ({
