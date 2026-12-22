@@ -345,6 +345,7 @@ impl Detector {
                             self.camera
                         );
                         decoder = None;
+                        crate::av::forget_shared_devices();
                         failures = 0;
                     }
                 }

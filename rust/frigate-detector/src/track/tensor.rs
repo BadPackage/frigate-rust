@@ -1,5 +1,7 @@
 use super::BoxI;
-use super::image::{ColorOrder, Image, Interpolation, resize, yuv420_to_rgb};
+use super::image::{
+    ColorOrder, Image, Interpolation, linear_resize_rows, resize, yuv420_rows_to_rgb,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -73,6 +75,13 @@ fn assign(
 
     for r in 0..dh {
         let sr = sr0 + if sh == 1 { 0 } else { r };
+
+        if sw == dw {
+            let to = (dr0 + r) * dst_cols + dc0;
+            let from = sr * src.cols + sc0;
+            dst[to..to + dw].copy_from_slice(&src.data[from..from + dw]);
+            continue;
+        }
 
         for c in 0..dw {
             let sc = sc0 + if sw == 1 { 0 } else { c };
@@ -224,9 +233,10 @@ pub fn tensor_input(
     format: PixelFormat,
 ) -> Result<Vec<u8>, String> {
     let (i420, size) = yuv_crop(frame, width, height, region)?;
+    let rows = linear_resize_rows(size, model_height);
     let cropped = match format {
-        PixelFormat::Rgb => yuv420_to_rgb(&i420, size, size, ColorOrder::Rgb),
-        PixelFormat::Bgr => yuv420_to_rgb(&i420, size, size, ColorOrder::Bgr),
+        PixelFormat::Rgb => yuv420_rows_to_rgb(&i420, size, size, ColorOrder::Rgb, |y| rows[y]),
+        PixelFormat::Bgr => yuv420_rows_to_rgb(&i420, size, size, ColorOrder::Bgr, |y| rows[y]),
         PixelFormat::Yuv => yuv_to_3_channel(&i420, size),
     };
 

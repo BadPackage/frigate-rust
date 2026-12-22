@@ -1,6 +1,30 @@
 //! The image operations the tracker used from OpenCV and SciPy, ported so
 //! their results match bit for bit (see tests/tracker_parity.rs).
 
+/// Compiles a function a second time for AVX2 and picks that one on CPUs that
+/// have it.
+macro_rules! simd_dispatch {
+    (fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $body:block) => {
+        fn $name($($arg: $ty),*) {
+            #[inline(always)]
+            fn generic($($arg: $ty),*) $body
+
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[target_feature(enable = "avx2")]
+                fn avx2($($arg: $ty),*) {
+                    generic($($arg),*);
+                }
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    // SAFETY: just checked that the CPU has it
+                    return unsafe { avx2($($arg),*) };
+                }
+            }
+            generic($($arg),*);
+        }
+    };
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     pub width: usize,
@@ -300,6 +324,65 @@ fn linear_axis(
     (ofs, alpha, max)
 }
 
+/// The source rows a linear `resize` reads.
+pub fn linear_resize_rows(src_height: usize, height: usize) -> Vec<bool> {
+    let inv_scale = height as f64 / src_height as f64;
+    let scale = 1.0 / inv_scale;
+    // equal sizes are copied and exact halves averaged
+    if src_height <= height || (scale - 2.0).abs() < f64::EPSILON {
+        return vec![true; src_height];
+    }
+    let (offsets, _, _) = linear_axis(height, src_height, scale, inv_scale, false, false);
+    let mut rows = vec![false; src_height];
+    for offset in offsets {
+        for row in [offset, offset + 1] {
+            rows[row.clamp(0, src_height as i64 - 1) as usize] = true;
+        }
+    }
+    rows
+}
+
+simd_dispatch! {
+    fn stretch_row(
+        row: &[u8],
+        out: &mut [i32],
+        cn: usize,
+        xofs: &[i64],
+        xalpha: &[[i32; 2]],
+        inside: usize
+    ) {
+        let columns = xofs.iter().zip(xalpha).take(inside);
+        if cn == 3 {
+            for (px, (&sx, &[a0, a1])) in out.as_chunks_mut::<3>().0.iter_mut().zip(columns) {
+                let from: &[u8; 6] = row[sx as usize * 3..][..6].try_into().expect("six bytes");
+                *px = std::array::from_fn(|c| from[c] as i32 * a0 + from[c + 3] as i32 * a1);
+            }
+        } else {
+            for (px, (&sx, &[a0, a1])) in out.chunks_exact_mut(cn).zip(columns) {
+                let from = &row[sx as usize * cn..][..cn * 2];
+                for c in 0..cn {
+                    px[c] = from[c] as i32 * a0 + from[c + cn] as i32 * a1;
+                }
+            }
+        }
+        for (px, &sx) in out.chunks_exact_mut(cn).zip(xofs).skip(inside) {
+            for (out, &v) in px.iter_mut().zip(&row[sx as usize * cn..]) {
+                *out = v as i32 * (1 << COEF_BITS);
+            }
+        }
+    }
+}
+
+simd_dispatch! {
+    fn blend_rows(r0: &[i32], r1: &[i32], weights: [i32; 2], out: &mut [u8]) {
+        let [b0, b1] = weights;
+        for ((out, a), b) in out.iter_mut().zip(r0).zip(r1) {
+            let v = ((b0 * (a >> 4)) >> 16) + ((b1 * (b >> 4)) >> 16) + 2;
+            *out = (v >> 2) as u8;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resize_linear(
     src: &Image,
@@ -317,46 +400,25 @@ fn resize_linear(
     let (yofs, yalpha, _) = linear_axis(height, src.height, scale_y, inv_scale_y, area_mode, false);
     let clip = |v: i64, n: usize| -> usize { v.clamp(0, n as i64 - 1) as usize };
 
-    let hresize = |row: &[u8]| -> Vec<i32> {
-        let mut out = vec![0i32; width * cn];
-
-        for dx in 0..width {
-            let sx = xofs[dx] as usize;
-
-            for c in 0..cn {
-                out[dx * cn + c] = if dx < xmax {
-                    row[sx * cn + c] as i32 * xalpha[dx][0]
-                        + row[(sx + 1) * cn + c] as i32 * xalpha[dx][1]
-                } else {
-                    row[sx * cn + c] as i32 * (1 << COEF_BITS)
-                };
-            }
-        }
-
-        out
-    };
-
-    let mut cache: Vec<Option<Vec<i32>>> = vec![None; src.height];
+    let mut stretched = [vec![0i32; width * cn], vec![0i32; width * cn]];
+    let mut held = [usize::MAX; 2];
 
     for dy in 0..height {
-        let s0 = clip(yofs[dy], src.height);
-        let s1 = clip(yofs[dy] + 1, src.height);
-
-        for s in [s0, s1] {
-            if cache[s].is_none() {
-                cache[s] = Some(hresize(src.row(s)));
+        let wanted = [clip(yofs[dy], src.height), clip(yofs[dy] + 1, src.height)];
+        if held[1] == wanted[0] {
+            stretched.swap(0, 1);
+            held.swap(0, 1);
+        }
+        for i in 0..2 {
+            if held[i] != wanted[i] {
+                let row = src.row(wanted[i]);
+                stretch_row(row, &mut stretched[i], cn, &xofs, &xalpha, xmax.min(width));
+                held[i] = wanted[i];
             }
         }
-
-        let r0 = cache[s0].as_ref().expect("filled above");
-        let r1 = cache[s1].as_ref().expect("filled above");
-        let [b0, b1] = yalpha[dy];
+        let [r0, r1] = &stretched;
         let out = &mut dst.data[dy * width * cn..(dy + 1) * width * cn];
-
-        for i in 0..width * cn {
-            let v = ((b0 * (r0[i] >> 4)) >> 16) + ((b1 * (r1[i] >> 4)) >> 16) + 2;
-            out[i] = (v >> 2) as u8;
-        }
+        blend_rows(r0, r1, yalpha[dy], out);
     }
 
     dst
@@ -462,30 +524,67 @@ const SHIFT: i32 = 20;
 /// `cv2.cvtColor` from I420 (a `width` x `height * 3 / 2` buffer) to RGB or
 /// BGR, with OpenCV's fixed point BT.601 coefficients.
 pub fn yuv420_to_rgb(i420: &[u8], width: usize, height: usize, order: ColorOrder) -> Image {
+    yuv420_rows_to_rgb(i420, width, height, order, |_| true)
+}
+
+/// Like `yuv420_to_rgb`, leaving rows that aren't `wanted` black.
+pub fn yuv420_rows_to_rgb(
+    i420: &[u8],
+    width: usize,
+    height: usize,
+    order: ColorOrder,
+    wanted: impl Fn(usize) -> bool,
+) -> Image {
     let mut out = Image::new(width, height, 3);
+    if width == 0 {
+        return out;
+    }
+    let half = width / 2;
     let u_plane = &i420[width * height..];
-    let v_plane = &i420[width * height + (width / 2) * (height / 2)..];
-
-    for y in 0..height {
-        for x in 0..width {
-            let uv = (y / 2) * (width / 2) + x / 2;
-            let u = u_plane[uv] as i32 - 128;
-            let v = v_plane[uv] as i32 - 128;
-            let ruv = (1 << (SHIFT - 1)) + CVR * v;
-            let guv = (1 << (SHIFT - 1)) + CVG * v + CUG * u;
-            let buv = (1 << (SHIFT - 1)) + CUB * u;
-            let yy = (i420[y * width + x] as i32 - 16).max(0) * CY;
-            let r = saturate_u8((yy + ruv) >> SHIFT);
-            let g = saturate_u8((yy + guv) >> SHIFT);
-            let b = saturate_u8((yy + buv) >> SHIFT);
-            let px = &mut out.data[(y * width + x) * 3..(y * width + x) * 3 + 3];
-
-            match order {
-                ColorOrder::Rgb => px.copy_from_slice(&[r, g, b]),
-                ColorOrder::Bgr => px.copy_from_slice(&[b, g, r]),
-            }
+    let v_plane = &i420[width * height + half * (height / 2)..];
+    let mut planes = vec![0u8; width * 3];
+    let rows = out.data.chunks_exact_mut(width * 3);
+    for (y, (dst, luma)) in rows.zip(i420.chunks_exact(width)).enumerate() {
+        if wanted(y) {
+            let from = (y / 2) * half;
+            let chroma = (&u_plane[from..from + half], &v_plane[from..from + half]);
+            convert_row(luma, chroma, &mut planes, dst, order);
         }
     }
-
     out
+}
+
+simd_dispatch! {
+    fn convert_row(
+        luma: &[u8],
+        chroma: (&[u8], &[u8]),
+        planes: &mut [u8],
+        dst: &mut [u8],
+        order: ColorOrder
+    ) {
+    let (u, v) = chroma;
+    const ROUND: i32 = 1 << (SHIFT - 1);
+    let (red, rest) = planes.split_at_mut(luma.len());
+    let (green, blue) = rest.split_at_mut(luma.len());
+    let coefficients = [(CVR, 0), (CVG, CUG), (0, CUB)];
+    for (plane, (cv, cu)) in [&mut *red, &mut *green, &mut *blue]
+        .into_iter()
+        .zip(coefficients)
+    {
+        let pairs = plane.as_chunks_mut::<2>().0.iter_mut();
+        for ((out, luma), (&u, &v)) in pairs.zip(luma.as_chunks::<2>().0).zip(u.iter().zip(v)) {
+            let color = ROUND + cv * (v as i32 - 128) + cu * (u as i32 - 128);
+            *out =
+                luma.map(|l| (((l as i32 - 16).max(0) * CY + color) >> SHIFT).clamp(0, 255) as u8);
+        }
+    }
+    let (first, third) = match order {
+        ColorOrder::Rgb => (&*red, &*blue),
+        ColorOrder::Bgr => (&*blue, &*red),
+    };
+    let pixels = dst.as_chunks_mut::<3>().0.iter_mut();
+    for (((px, &a), &b), &c) in pixels.zip(first).zip(&*green).zip(third) {
+        *px = [a, b, c];
+    }
+}
 }
