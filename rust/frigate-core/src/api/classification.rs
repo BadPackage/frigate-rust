@@ -192,8 +192,11 @@ async fn reprocess_face(
         return json_error(StatusCode::NOT_FOUND, "Training file not found");
     }
     let emb = state.embeddings.clone();
-    let tf = body.training_file;
-    match tokio::task::spawn_blocking(move || emb.request("reprocess_face", json!(tf))).await {
+    match tokio::task::spawn_blocking(move || {
+        emb.request("reprocess_face", json!({ "image_file": path }))
+    })
+    .await
+    {
         Ok(Ok(val)) => Json(val).into_response(),
         _ => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,

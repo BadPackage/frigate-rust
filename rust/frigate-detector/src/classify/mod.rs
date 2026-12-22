@@ -239,7 +239,8 @@ impl ClassifyEngine {
             .remove(name);
     }
 
-    fn crop(
+    /// The RGB crop `params` names, or `None` if the frame was overwritten.
+    pub fn crop(
         &self,
         params: &ClassifyPredictParams,
         raw_rgb: &[u8],
@@ -273,14 +274,6 @@ impl ClassifyEngine {
         params: ClassifyPredictParams,
         raw_rgb: &[u8],
     ) -> Result<ClassifyPredictResult, String> {
-        let classifier = self
-            .models
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&params.name)
-            .cloned()
-            .ok_or_else(|| format!("classification model {:?} is not loaded", params.name))?;
-
         let Some(crop) = self.crop(&params, raw_rgb)? else {
             return Ok(ClassifyPredictResult {
                 status: "frame_missing",
@@ -294,17 +287,26 @@ impl ClassifyEngine {
             });
         }
 
-        let pixels = model_pixels(&crop);
-        let probs = match classifier.as_ref() {
-            Classifier::Model(session) => self.run(session, pixels, 1)?,
-            Classifier::Custom { backbone, head } => {
-                head.predict(&self.run(backbone, pixels, 1)?)?
-            }
-        };
         Ok(ClassifyPredictResult {
             status: "ok",
-            probs,
+            probs: self.predict_image(&params.name, &crop)?,
         })
+    }
+
+    pub fn predict_image(&self, name: &str, crop: &Image) -> Result<Vec<f32>, String> {
+        let classifier = self
+            .models
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("classification model {:?} is not loaded", name))?;
+
+        let pixels = model_pixels(crop);
+        match classifier.as_ref() {
+            Classifier::Model(session) => self.run(session, pixels, 1),
+            Classifier::Custom { backbone, head } => head.predict(&self.run(backbone, pixels, 1)?),
+        }
     }
 
     pub fn train(&self, params: ClassifyTrainParams) -> Result<ClassifyTrainResult, String> {

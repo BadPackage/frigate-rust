@@ -162,7 +162,7 @@ pub struct BirdConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CustomModelConfig {
     pub name: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_0_8")]
     pub threshold: f64,

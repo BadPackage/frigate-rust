@@ -441,6 +441,16 @@ fn configure(
     Ok(builder)
 }
 
+/// Loading a model frees over a gigabyte that glibc would otherwise keep in its
+/// per-thread arenas.
+fn release_freed_memory() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: only touches the allocator's free lists, under its own locks
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 pub struct LoadedEnrichment {
     pub session: Session,
     pub device: &'static str,
@@ -486,6 +496,7 @@ pub fn load_enrichment_session(
 
         match session {
             Ok(session) => {
+                release_freed_memory();
                 return Ok(LoadedEnrichment {
                     session,
                     device: provider.enrichment_label(),
@@ -528,7 +539,9 @@ pub fn load_whisper_session(
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| e.to_string())?;
         cuda(0).register(&mut builder).map_err(|e| e.to_string())?;
-        return builder.commit_from_file(path).map_err(fail);
+        let session = builder.commit_from_file(path).map_err(fail)?;
+        release_freed_memory();
+        return Ok(session);
     }
 
     let cpu_devices: Vec<_> = env
@@ -603,6 +616,7 @@ impl Engine {
 
             match session {
                 Ok(session) => {
+                    release_freed_memory();
                     let input_name = session
                         .inputs()
                         .first()

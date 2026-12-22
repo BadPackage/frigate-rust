@@ -1092,7 +1092,7 @@ pub fn build_embeddings_config(
             "unknown_score": fr.extra.get("unknown_score").and_then(Value::as_f64).unwrap_or(0.8),
             "min_area": fr.extra.get("min_area").and_then(Value::as_i64).unwrap_or(500),
             "blur_confidence_filter": fr.extra.get("blur_confidence_filter").and_then(Value::as_bool).unwrap_or(true),
-            "save_attempts": fr.extra.get("save_attempts").and_then(Value::as_u64).unwrap_or(100),
+            "save_attempts": fr.extra.get("save_attempts").and_then(Value::as_u64).unwrap_or(200),
             "min_faces": fr.extra.get("min_faces").and_then(Value::as_u64).unwrap_or(1),
         },
         "lpr": {
