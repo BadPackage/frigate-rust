@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::hub::{Hub, RecvError, Stream, VIEWER_MAX_DELAY, is_internal};
+use crate::hub::{Hub, MSE_MAX_DELAY, RecvError, Stream, is_internal};
 use crate::live::{Fmp4, Push, Supported};
 use crate::output::jsmpeg::Jsmpeg;
 use crate::source::masked;
@@ -286,7 +286,7 @@ async fn serve_websocket(
 }
 
 async fn serve_mse(stream: Arc<Stream>, mut socket: WebSocket, codecs: &str) -> Result<(), String> {
-    let mut sub = stream.subscribe("mse").live(VIEWER_MAX_DELAY);
+    let mut sub = stream.subscribe("mse").live(MSE_MAX_DELAY);
     let Some(tracks) = sub.wait_tracks(CONNECT_TIMEOUT).await else {
         let _ = socket.send(text("error", "stream is offline")).await;
         return Ok(());
@@ -357,7 +357,7 @@ async fn stream_mp4(State(api): State<Api>, Query(query): Query<Src>) -> Respons
         return (StatusCode::NOT_FOUND, "stream not found").into_response();
     };
 
-    let mut sub = stream.subscribe("mp4").live(VIEWER_MAX_DELAY);
+    let mut sub = stream.subscribe("mp4").live(MSE_MAX_DELAY);
     let Some(tracks) = sub.wait_tracks(CONNECT_TIMEOUT).await else {
         return (StatusCode::NOT_FOUND, "stream is offline").into_response();
     };
@@ -383,7 +383,12 @@ async fn stream_mp4(State(api): State<Api>, Query(query): Query<Src>) -> Respons
                 Err(RecvError::Closed) => return,
             };
 
-            match muxer.push(&frame) {
+            let push = if muxer.audio_changed(&frame) {
+                Push::Restart
+            } else {
+                muxer.push(&frame)
+            };
+            match push {
                 Push::Skip => {}
                 Push::Fragment(data) => {
                     let sent = tokio::time::timeout(SEND_TIMEOUT, tx.send(Ok(data.into()))).await;

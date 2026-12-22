@@ -846,6 +846,16 @@ impl Default for SnapshotsConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct StationaryMaxFramesConfig {
+    /// Default maximum frames to track a stationary object before stopping.
+    #[serde(default)]
+    pub default: Option<u32>,
+    /// Per-object overrides for maximum frames to track stationary objects.
+    #[serde(default)]
+    pub objects: BTreeMap<String, u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StationaryConfig {
     /// Frame interval for re-checking stationary objects.
     #[serde(default)]
@@ -853,6 +863,23 @@ pub struct StationaryConfig {
     /// Frames before an object is considered stationary.
     #[serde(default)]
     pub threshold: Option<u32>,
+    /// Limits how long stationary objects are tracked before being discarded.
+    #[serde(default)]
+    pub max_frames: StationaryMaxFramesConfig,
+    /// Use a visual classifier to detect truly stationary objects even when bounding boxes jitter.
+    #[serde(default = "default_true")]
+    pub classifier: bool,
+}
+
+impl Default for StationaryConfig {
+    fn default() -> Self {
+        Self {
+            interval: None,
+            threshold: None,
+            max_frames: StationaryMaxFramesConfig::default(),
+            classifier: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1341,6 +1368,9 @@ pub struct SemanticSearchConfig {
     /// Model size ("small" or "large").
     #[serde(default)]
     pub model_size: Option<String>,
+    /// Overrides the device the embedding model runs on.
+    #[serde(default)]
+    pub device: Option<String>,
     /// Reindex all events on next startup.
     #[serde(default)]
     pub reindex: bool,

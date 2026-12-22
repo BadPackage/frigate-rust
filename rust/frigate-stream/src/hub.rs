@@ -590,6 +590,10 @@ impl Drop for ConsumerGuard {
 
 pub const VIEWER_MAX_DELAY: Duration = Duration::from_secs(2);
 
+/// An MSE player catches up by itself, while a dropped frame freezes it until
+/// the next key frame.
+pub const MSE_MAX_DELAY: Duration = Duration::from_secs(8);
+
 /// Streams Frigate makes for camera inputs that aren't restreams. Their
 /// sources hold the camera's credentials, so they are neither listed nor
 /// served to viewers, and the API can't change them.

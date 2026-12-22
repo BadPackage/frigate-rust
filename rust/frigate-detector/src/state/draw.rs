@@ -480,7 +480,7 @@ pub fn crop_bgr(src: &Image, region: BoxI) -> Image {
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_snapshot_bytes(
-    bgr_frame: &Image,
+    mut img: Image,
     frame_time: f64,
     ext: &str,
     timestamp: bool,
@@ -497,7 +497,7 @@ pub fn render_snapshot_bytes(
     timestamp_style: Option<&TimestampStyleConfig>,
     estimated_speed: f64,
 ) -> Option<Vec<u8>> {
-    let mut img = bgr_frame.clone();
+    let frame_height = img.height;
 
     if bounding_box && let Some(b) = bbox {
         draw_box_with_label(
@@ -545,7 +545,7 @@ pub fn render_snapshot_bytes(
         && target_h > 0
         && img.height > 0
     {
-        let clamped_h = (target_h as usize).min(bgr_frame.height);
+        let clamped_h = (target_h as usize).min(frame_height);
         let target_w = ((clamped_h * img.width) / img.height).max(1);
         img = resize(&img, target_w, clamped_h, Interpolation::Area);
     }

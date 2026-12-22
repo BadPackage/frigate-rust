@@ -527,6 +527,7 @@ function PreviewFramesPlayer({
         className={`size-full rounded-lg bg-black object-contain md:rounded-2xl`}
         loading="lazy"
         onLoad={onImageLoaded}
+        onError={() => controller?.finishedSeeking()}
       />
       {previewFrames?.length === 0 && <NoPreview cameraName={cameraName} />}
       {firstLoad && (

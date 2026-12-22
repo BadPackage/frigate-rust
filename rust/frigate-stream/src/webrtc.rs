@@ -27,7 +27,7 @@ use axum::extract::ws::{Message, WebSocket};
 use serde_json::{Value, json};
 use str0m::change::SdpOffer;
 use str0m::format::Codec as RtcCodec;
-use str0m::media::{Frequency, MediaTime, Mid, Pt};
+use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, IceCreds, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
@@ -486,8 +486,13 @@ impl Peer {
         let audio_track = tracks.audio.as_ref();
         let mut video = None;
         let mut audio = None;
+        let mut wants_video = false;
 
         for mid in mids {
+            wants_video |= self
+                .rtc
+                .media(mid)
+                .is_some_and(|m| m.kind() == MediaKind::Video);
             let Some(writer) = self.rtc.writer(mid) else {
                 continue;
             };
@@ -527,7 +532,7 @@ impl Peer {
             }
         }
 
-        if video.is_none() && tracks.video.is_some() && audio.is_none() {
+        if video.is_none() && tracks.video.is_some() && (wants_video || audio.is_none()) {
             return Err(format!(
                 "{CODEC_MISMATCH}: the browser can't play {}",
                 tracks.medias().join(", ")

@@ -447,6 +447,21 @@ impl InferenceSupervisor {
         self.track_camera(cam_name, cmd);
     }
 
+    /// Sends the enrichment settings that changed.
+    pub fn sync_enrichments(&self, full_cfg: &FrigateConfig, core_cfg: &CoreConfig) {
+        let new = build_embeddings_config(full_cfg, core_cfg, &self.runners);
+        let Ok(mut server_config) = self.server_config.lock() else {
+            return;
+        };
+        let updates = enrichment_updates(&server_config["embeddings"], &new);
+        server_config["embeddings"] = new;
+        drop(server_config);
+        for mut update in updates {
+            update["command"] = json!("embeddings_update");
+            self.write_stdin_json(&update);
+        }
+    }
+
     pub fn start(self: &Arc<Self>) {
         let sup = Arc::clone(self);
         let handle = thread::Builder::new()
@@ -953,6 +968,45 @@ fn lpr_motion_mask(cam: &CameraConfig) -> Value {
 
 /// Build the `ServerConfig.embeddings` JSON object for `frigate-detector`,
 /// matching `rust/frigate-detector/src/maintainer/config.rs:EmbeddingsMaintainerConfig`.
+fn enrichment_updates(old: &Value, new: &Value) -> Vec<Value> {
+    let mut updates = Vec::new();
+    for section in ["face_recognition", "lpr", "bird_classification"] {
+        if old[section] != new[section] {
+            updates.push(json!({ "update": section, "config": new[section] }));
+        }
+    }
+
+    let empty = Map::new();
+    let entries = |config: &Value, key: &str| -> Map<String, Value> {
+        config[key].as_object().unwrap_or(&empty).clone()
+    };
+    let (old_models, new_models) = (
+        entries(old, "custom_classification"),
+        entries(new, "custom_classification"),
+    );
+    let names: BTreeSet<&String> = old_models.keys().chain(new_models.keys()).collect();
+    for name in names {
+        if old_models.get(name) != new_models.get(name) {
+            updates.push(json!({
+                "update": "custom_classification",
+                "name": name,
+                "config": new_models.get(name),
+            }));
+        }
+    }
+
+    let (old_cameras, new_cameras) = (entries(old, "cameras"), entries(new, "cameras"));
+    for name in old_cameras.keys().filter(|n| !new_cameras.contains_key(*n)) {
+        updates.push(json!({ "update": "remove_camera", "name": name }));
+    }
+    for (name, camera) in &new_cameras {
+        if old_cameras.get(name) != Some(camera) {
+            updates.push(json!({ "update": "camera", "camera": camera }));
+        }
+    }
+    updates
+}
+
 pub fn build_embeddings_config(
     cfg: &FrigateConfig,
     core_cfg: &CoreConfig,
@@ -1081,7 +1135,7 @@ pub fn build_embeddings_config(
             "reindex": cfg.semantic_search.reindex,
             "model": cfg.semantic_search.model.clone().unwrap_or_else(|| "jinav1".to_string()),
             "model_size": cfg.semantic_search.model_size.clone().unwrap_or_else(|| "small".to_string()),
-            "device": "AUTO",
+            "device": cfg.semantic_search.device.as_deref().unwrap_or("AUTO"),
         },
         "face_recognition": {
             "enabled": fr.enabled,
@@ -1418,9 +1472,9 @@ pub fn build_camera_setup_command(
         "max_disappeared": max_disappeared,
         "stationary_interval": stationary_interval,
         "stationary_threshold": stationary_threshold,
-        "max_frames_default": Value::Null,
-        "max_frames_objects": {},
-        "stationary_classifier": true,
+        "max_frames_default": cam.detect.stationary.max_frames.default,
+        "max_frames_objects": cam.detect.stationary.max_frames.objects,
+        "stationary_classifier": cam.detect.stationary.classifier,
         "track": cam.objects.track,
         "filters": Value::Object(filters_json),
         "attributes_map": attributes_map,
@@ -1638,6 +1692,32 @@ mod tests {
         let rle = rasterize_polygons_rle(&polys, 4, 4);
         assert_eq!(rle.iter().sum::<usize>(), 16);
         assert!(rle.len() > 1);
+    }
+
+    #[test]
+    fn only_changed_enrichments_are_sent() {
+        let old = json!({
+            "face_recognition": {"enabled": true, "unknown_score": 0.8},
+            "lpr": {"enabled": false},
+            "custom_classification": {"Door": {"name": "Door", "threshold": 0.8}, "Old": {"name": "Old"}},
+            "cameras": {"room": {"name": "room", "face_enabled": true}},
+        });
+        assert!(enrichment_updates(&old, &old).is_empty());
+
+        let mut new = old.clone();
+        new["face_recognition"]["unknown_score"] = json!(0.7);
+        new["custom_classification"]["Door"]["threshold"] = json!(0.9);
+        new["custom_classification"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Old");
+        new["cameras"]["room"]["face_enabled"] = json!(false);
+        let updates = enrichment_updates(&old, &new);
+        assert_eq!(updates.len(), 4);
+        for mut update in updates {
+            update["command"] = json!("embeddings_update");
+            serde_json::from_value::<frigate_detector::host::Command>(update).unwrap();
+        }
     }
 
     #[test]

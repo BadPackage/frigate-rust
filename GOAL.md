@@ -30,6 +30,19 @@ Not ported yet (endpoints return 501 or a no-op instead of fake success):
 
 Baseline for measuring (2026-12-13, 1 camera, before the fold-in, 10 min, `testing-scripts/footprint_baseline.py` run in the container): 26 processes, 42% CPU (main Python 10.6%, session 18.6%, detector 8.1%, embeddings 3.3%), 99 `ffprobe` + 50 `ffmpeg` spawns, API p50/p95 `/review` 7.9/9.3 ms, `/events` 7.7/10.1 ms, `/stats` 2.0/2.6 ms, `/config` 2.6/3.3 ms; anonymous RSS 4352 MB (detector 3074, main Python 418, recording 206, session 151, review 110, second `python3 -m frigate` 102, output 93, embeddings 82, ffmpeg 24, serve 26).
 
+## Review of 2026-12-22
+
+Two reviews compared streaming and the detector with the old Python. Fixed: recordings lost when detection stalls, live view and restream recovery, object masks and filters, plate recognition, the region grid, face and custom classification rules, live enrichment settings, snapshot work on the tracking thread, and slow summaries.
+
+Still open:
+
+- License plates aren't read from recordings after an event
+- Bird classification can't be enabled
+- RF-DETR scores use softmax instead of sigmoid
+- Models with FP16 inputs or outputs don't load (FP16 weights with float32 inputs and outputs do)
+- B-frame timing over RTSP and WebRTC
+- WebP snapshots are lossless and ignore `quality`
+
 ## Remaining Host Validation
 - Build and boot the `standard`, `cuda`, and `rocm` container images on the target host and verify Home Assistant integration and E2E suites.
 - Check that Whisper and semantic search load their real `tokenizer.json` files with tokenizers 1.0 (`convert` feature).

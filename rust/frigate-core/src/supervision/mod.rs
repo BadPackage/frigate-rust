@@ -147,6 +147,7 @@ impl SupervisionManager {
         self.stream.sync_camera(full_cfg, cam_name, &clips_dir);
         self.inference
             .sync_camera(cam_name, full_cfg, core_cfg, db, refresh);
+        self.inference.sync_enrichments(full_cfg, core_cfg);
     }
 
     /// Push live configuration updates for all configured cameras to both
