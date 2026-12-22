@@ -5,6 +5,7 @@ type PersonPathProps = {
   color: string;
   dashed?: boolean;
   opacity?: number;
+  width?: number;
 };
 
 /** A movement path, for an svg whose viewBox is "0 0 1 1". */
@@ -13,6 +14,7 @@ export default function PersonPath({
   color,
   dashed = false,
   opacity = 1,
+  width = 2.5,
 }: PersonPathProps) {
   if (path.length < 2) return null;
   return (
@@ -20,7 +22,7 @@ export default function PersonPath({
       points={path.map(([[x, y]]) => `${x},${y}`).join(" ")}
       fill="none"
       stroke={color}
-      strokeWidth={2.5}
+      strokeWidth={width}
       strokeLinecap="round"
       strokeLinejoin="round"
       strokeDasharray={dashed ? "2 6" : undefined}

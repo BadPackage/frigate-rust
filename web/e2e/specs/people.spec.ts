@@ -81,6 +81,7 @@ test.describe("People page @medium @mobile", () => {
       config: { face_recognition: { enabled: true } },
       events: [
         visit("e-1", "Alex", NOW - 7200),
+        visit("e-3", "Alex", NOW - 6540),
         visit("e-2", null, NOW - 3600),
       ],
     });
@@ -95,17 +96,24 @@ test.describe("People page @medium @mobile", () => {
     await expect(page.getByText("Maybe Sam (41%)")).toBeVisible();
   });
 
-  test("filters movement and visits by person", async ({ frigateApp }) => {
+  test("joins split visits and draws only the picked path", async ({
+    frigateApp,
+  }) => {
     const { page } = frigateApp;
-    const paths = page.getByTestId("movement-map").locator("polyline");
     const visits = page.locator('a[href^="/explore?event_id="]');
-    await expect(paths).toHaveCount(2);
+    const paths = page.getByTestId("visit-path").locator("polyline");
+    await expect(page.getByTestId("movement-heatmap")).toBeVisible();
     await expect(visits).toHaveCount(2);
+    await expect(paths).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Alex" }).click();
-    await expect(paths).toHaveCount(1);
+    await page.getByRole("button", { name: "Alex", exact: true }).click();
     await expect(visits).toHaveCount(1);
-    await expect(visits).toContainText("Alex");
+
+    const visit = page.getByRole("button", { name: /Alex 93% .* 21 min/ });
+    await visit.click();
+    await expect(paths).toHaveCount(4);
+    await visit.click();
+    await expect(paths).toHaveCount(0);
   });
 });
 

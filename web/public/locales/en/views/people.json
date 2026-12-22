@@ -13,9 +13,11 @@
   "now": "In the picture now",
   "nobody": "Nobody is in the picture",
   "visits": "Visits",
+  "minutes": "{{minutes}} min",
+  "openInExplore": "Open in Explore",
   "noVisits": "Nobody was seen in this time",
   "noCameras": "No camera tracks people",
-  "mapHint": "Lines show where each person moved. Red areas are where they spent the most time.",
+  "mapHint": "Red is where people spent the most time, blue the least. Pick a visit to see its path.",
   "unavailable": "Person tracking is not available right now",
   "source": {
     "face": "Recognized by face",

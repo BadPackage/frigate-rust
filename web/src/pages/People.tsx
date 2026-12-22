@@ -6,6 +6,7 @@ import { baseUrl } from "@/api/baseUrl";
 import { CameraNameLabel } from "@/components/camera/FriendlyNameLabel";
 import TimeAgo from "@/components/dynamic/TimeAgo";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
+import MovementHeatmap from "@/components/overlay/MovementHeatmap";
 import PersonPath from "@/components/overlay/PersonPath";
 import { Button } from "@/components/ui/button";
 import Heading from "@/components/ui/heading";
@@ -17,16 +18,18 @@ import {
 } from "@/components/ui/select";
 import { useAllowedCameras } from "@/hooks/use-allowed-cameras";
 import { useCameraPeople } from "@/hooks/use-camera-people";
-import { useFormattedRange, useTimeFormat } from "@/hooks/use-date-utils";
+import { useFormattedTimestamp, useTimeFormat } from "@/hooks/use-date-utils";
 import { cn } from "@/lib/utils";
+import { LuExternalLink } from "react-icons/lu";
 import { Event } from "@/types/event";
 import { FrigateConfig } from "@/types/frigateConfig";
-import { PathPoint, PersonCandidate } from "@/types/people";
+import { PersonCandidate } from "@/types/people";
 import {
-  DWELL_COLUMNS,
-  DWELL_ROWS,
-  dwellCells,
+  heatmap,
+  mergeVisits,
   personColor,
+  PersonVisit,
+  smoothPath,
 } from "@/utils/peopleUtil";
 
 const RANGES = { hour: 3600, day: 86400, week: 604800 };
@@ -35,6 +38,7 @@ const RANGE_KEYS = Object.keys(RANGES) as Range[];
 const UNKNOWN = "";
 const EVENT_LIMIT = 500;
 const VISIT_LIMIT = 50;
+const REFRESH_MS = 60000;
 
 export default function People() {
   const { t } = useTranslation(["views/people"]);
@@ -61,6 +65,7 @@ export default function People() {
   const camera = selectedCamera ?? cameras[0];
   const [range, setRange] = useState<Range>("day");
   const [person, setPerson] = useState<string>();
+  const [visitId, setVisitId] = useState<string>();
 
   useEffect(() => {
     document.title = t("documentTitle");
@@ -70,12 +75,11 @@ export default function People() {
   useEffect(() => {
     const timer = setInterval(
       () => setNow(Math.floor(Date.now() / 1000)),
-      30000,
+      REFRESH_MS,
     );
     return () => clearInterval(timer);
   }, []);
 
-  const { data: live, error: liveError } = useCameraPeople(camera, true, 2000);
   const { data: events } = useSWR<Event[]>(
     camera
       ? [
@@ -93,12 +97,16 @@ export default function People() {
   );
 
   const visits = useMemo(
-    () => (events ?? []).filter((event) => event.camera === camera),
-    [events, camera],
+    () =>
+      mergeVisits(
+        (events ?? []).filter((event) => event.camera === camera),
+        now,
+      ),
+    [events, camera, now],
   );
   const names = useMemo(
     () =>
-      [...new Set(visits.map((event) => event.sub_label ?? UNKNOWN))].sort(
+      [...new Set(visits.map((visit) => visit.name ?? UNKNOWN))].sort(
         (a, b) => Number(!a) - Number(!b) || a.localeCompare(b),
       ),
     [visits],
@@ -106,22 +114,27 @@ export default function People() {
   const shown = useMemo(
     () =>
       visits.filter(
-        (event) =>
-          person === undefined || (event.sub_label ?? UNKNOWN) === person,
+        (visit) => person === undefined || (visit.name ?? UNKNOWN) === person,
       ),
     [visits, person],
   );
-  const cells = useMemo(
+  const heat = useMemo(
     () =>
-      dwellCells(
-        shown.map((event) => ({
-          path: (event.data.path_data ?? []) as PathPoint[],
-          end: event.end_time ?? now,
-        })),
+      heatmap(
+        shown.flatMap((visit) =>
+          visit.paths.map((path, i) => ({
+            path,
+            end: visit.paths[i + 1]?.[0]?.[1] ?? visit.end,
+          })),
+        ),
       ),
-    [shown, now],
+    [shown],
   );
-  const longest = Math.max(...cells.map((cell) => cell.seconds), 1);
+  const selected = shown.find((visit) => visit.id === visitId);
+  const selectedPaths = useMemo(
+    () => selected?.paths.map(smoothPath) ?? [],
+    [selected],
+  );
 
   if (!config) {
     return (
@@ -151,6 +164,7 @@ export default function People() {
             onValueChange={(value) => {
               setSelectedCamera(value);
               setPerson(undefined);
+              setVisitId(undefined);
             }}
           >
             <SelectTrigger className="w-44" aria-label={t("camera")}>
@@ -192,32 +206,27 @@ export default function People() {
               src={`${baseUrl}api/${camera}/latest.jpg?h=720&t=${now}`}
               alt=""
             />
-            <svg
-              className="absolute inset-0 size-full"
-              viewBox="0 0 1 1"
-              preserveAspectRatio="none"
-              data-testid="movement-map"
-            >
-              {cells.map((cell) => (
-                <rect
-                  key={`${cell.x}-${cell.y}`}
-                  x={cell.x / DWELL_COLUMNS}
-                  y={cell.y / DWELL_ROWS}
-                  width={1 / DWELL_COLUMNS}
-                  height={1 / DWELL_ROWS}
-                  fill="#ef4444"
-                  opacity={0.1 + 0.5 * Math.sqrt(cell.seconds / longest)}
-                />
-              ))}
-              {shown.map((event) => (
-                <PersonPath
-                  key={event.id}
-                  path={(event.data.path_data ?? []) as PathPoint[]}
-                  color={personColor(event.sub_label)}
-                  opacity={0.7}
-                />
-              ))}
-            </svg>
+            <MovementHeatmap cells={heat} dimmed={selected != undefined} />
+            {selected && (
+              <svg
+                className="absolute inset-0 size-full"
+                viewBox="0 0 1 1"
+                preserveAspectRatio="none"
+                data-testid="visit-path"
+              >
+                {selectedPaths.map((path, i) => (
+                  <PersonPath key={i} path={path} color="black" width={6} />
+                ))}
+                {selectedPaths.map((path, i) => (
+                  <PersonPath
+                    key={i}
+                    path={path}
+                    color={personColor(selected.name)}
+                    width={3}
+                  />
+                ))}
+              </svg>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -251,41 +260,7 @@ export default function People() {
             <Heading as="h4" className="my-0">
               {t("now")}
             </Heading>
-            {liveError && (
-              <p className="text-sm text-muted-foreground">
-                {t("unavailable")}
-              </p>
-            )}
-            {live && live.people.length + live.remembered.length === 0 && (
-              <p className="text-sm text-muted-foreground">{t("nobody")}</p>
-            )}
-            {live?.people.map((entry) => (
-              <PersonCard
-                key={entry.id}
-                name={entry.name}
-                likelihood={entry.confidence}
-                detail={entry.source ? t(`source.${entry.source}`) : undefined}
-                candidates={entry.candidates.filter(
-                  (candidate) => candidate.name !== entry.name,
-                )}
-                timeLabel={
-                  entry.last_face_time == null ? undefined : t("faceSeen")
-                }
-                time={entry.last_face_time ?? undefined}
-              />
-            ))}
-            {live?.remembered.map((entry) => (
-              <PersonCard
-                key={entry.id}
-                name={entry.name}
-                likelihood={entry.confidence}
-                detail={t("outOfSight")}
-                candidates={[]}
-                timeLabel={t("lastSeenHere")}
-                time={entry.last_seen}
-                faded
-              />
-            ))}
+            <PeopleNow camera={camera} />
           </section>
           <section className="flex flex-col gap-2">
             <Heading as="h4" className="my-0">
@@ -294,13 +269,62 @@ export default function People() {
             {events && shown.length === 0 && (
               <p className="text-sm text-muted-foreground">{t("noVisits")}</p>
             )}
-            {shown.slice(0, VISIT_LIMIT).map((event) => (
-              <Visit key={event.id} event={event} now={now} config={config} />
+            {shown.slice(0, VISIT_LIMIT).map((visit) => (
+              <Visit
+                key={visit.id}
+                visit={visit}
+                config={config}
+                selected={visit.id === visitId}
+                onSelect={() =>
+                  setVisitId(visit.id === visitId ? undefined : visit.id)
+                }
+              />
             ))}
           </section>
         </div>
       </div>
     </div>
+  );
+}
+
+// polls on its own, so that the map is not drawn again every time
+function PeopleNow({ camera }: { camera: string }) {
+  const { t } = useTranslation(["views/people"]);
+  const { data: live, error: liveError } = useCameraPeople(camera, true, 2000);
+  return (
+    <>
+      {liveError && (
+        <p className="text-sm text-muted-foreground">{t("unavailable")}</p>
+      )}
+      {live && live.people.length + live.remembered.length === 0 && (
+        <p className="text-sm text-muted-foreground">{t("nobody")}</p>
+      )}
+      {live?.people.map((entry) => (
+        <PersonCard
+          key={entry.id}
+          name={entry.name}
+          likelihood={entry.confidence}
+          detail={entry.source ? t(`source.${entry.source}`) : undefined}
+          candidates={entry.candidates.filter(
+            (candidate) => candidate.name !== entry.name,
+          )}
+          timeLabel={entry.last_face_time == null ? undefined : t("faceSeen")}
+          time={entry.last_face_time ?? undefined}
+        />
+      ))}
+      {live?.remembered.map((entry) => (
+        <PersonCard
+          key={entry.id}
+          name={entry.name}
+          likelihood={entry.confidence}
+          detail={t("outOfSight")}
+          candidates={[]}
+          timeLabel={t("lastSeenHere")}
+          time={entry.last_seen}
+          faded
+        />
+      ))}
+    </>
   );
 }
 
@@ -377,42 +401,63 @@ function Likelihood({ value, color }: { value: number; color: string }) {
 }
 
 function Visit({
-  event,
-  now,
+  visit,
   config,
+  selected,
+  onSelect,
 }: {
-  event: Event;
-  now: number;
+  visit: PersonVisit;
   config: FrigateConfig;
+  selected: boolean;
+  onSelect: () => void;
 }) {
   const { t } = useTranslation(["views/people", "common"]);
   const timeFormat = useTimeFormat(config);
-  const time = useFormattedRange(
-    event.start_time,
-    event.end_time ?? now,
+  const time = useFormattedTimestamp(
+    visit.start,
     t(`time.formattedTimestampMonthDayHourMinute.${timeFormat}`, {
       ns: "common",
     }),
     config.ui.timezone,
   );
-  const score = event.data.sub_label_score;
+  const minutes = Math.max(Math.round((visit.end - visit.start) / 60), 1);
 
   return (
-    <Link
-      to={`/explore?event_id=${event.id}`}
-      className="flex items-center gap-2 rounded-lg bg-secondary p-2 text-sm"
-    >
-      <span
-        className="size-2.5 shrink-0 rounded-full"
-        style={{ backgroundColor: personColor(event.sub_label) }}
-      />
-      <span className="font-medium">{event.sub_label ?? t("unknown")}</span>
-      {event.sub_label && score != null && (
-        <span className="text-muted-foreground">
-          {Math.round(score * 100)}%
-        </span>
+    <div
+      className={cn(
+        "flex items-center rounded-lg bg-secondary text-sm",
+        selected && "outline-2 outline-selected",
       )}
-      <span className="ml-auto text-right text-muted-foreground">{time}</span>
-    </Link>
+    >
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 items-center gap-2 p-2 text-left"
+        aria-pressed={selected}
+        onClick={onSelect}
+      >
+        <span
+          className="size-2.5 shrink-0 rounded-full"
+          style={{ backgroundColor: personColor(visit.name) }}
+        />
+        <span className="truncate font-medium">
+          {visit.name ?? t("unknown")}
+        </span>
+        {visit.score != null && (
+          <span className="text-muted-foreground">
+            {Math.round(visit.score * 100)}%
+          </span>
+        )}
+        <span className="ml-auto text-right text-muted-foreground">
+          {time} · {t("minutes", { minutes })}
+        </span>
+      </button>
+      <Link
+        to={`/explore?event_id=${visit.id}`}
+        aria-label={t("openInExplore")}
+        className="p-2 text-muted-foreground hover:text-primary"
+      >
+        <LuExternalLink className="size-4" />
+      </Link>
+    </div>
   );
 }
