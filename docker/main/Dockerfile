@@ -61,6 +61,7 @@ COPY --from=ffmpeg /opt/ffmpeg/ /opt/ffmpeg/
 WORKDIR /build
 COPY rust/ ./
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \
     FFMPEG_DIR=/opt/ffmpeg \
     FRIGATE_STREAM_FFMPEG_RPATH=/usr/lib/ffmpeg/9.1/lib \

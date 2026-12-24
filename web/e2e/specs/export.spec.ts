@@ -982,13 +982,10 @@ test.describe("Multi-Review Export @high", () => {
       .first()
       .click();
 
-    // On mobile the component renders a shadcn Drawer, which uses
-    // role="dialog" but sets data-vaul-drawer. Desktop renders a
-    // shadcn Dialog with role="dialog" but no data-vaul-drawer.
     // The title and submit button both contain "Export 2 reviews", so
     // assert each element distinctly: the title is a heading and the
     // submit button has role="button".
-    const drawer = frigateApp.page.locator("[data-vaul-drawer]");
+    const drawer = frigateApp.page.locator("[data-drawer]");
     await expect(drawer).toBeVisible({ timeout: 5_000 });
     await expect(
       drawer.getByRole("heading", { name: /Export 2 reviews/i }),

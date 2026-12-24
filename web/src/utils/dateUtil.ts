@@ -1,6 +1,11 @@
-import { fromUnixTime, intervalToDuration, formatDuration } from "date-fns";
+import {
+  format,
+  fromUnixTime,
+  intervalToDuration,
+  formatDuration,
+} from "date-fns";
 import { enUS, Locale } from "date-fns/locale";
-import { formatInTimeZone } from "date-fns-tz";
+import { tz } from "@date-fns/tz";
 import i18n from "@/utils/i18n";
 export const longToDate = (long: number): Date => new Date(long * 1000);
 export const epochToLong = (date: number): number => date / 1000;
@@ -158,7 +163,8 @@ export const formatUnixTimestampToDateTime = (
 
     if (date_format) {
       const resolvedTimeZone = timezone || getResolvedTimeZone();
-      let formatted = formatInTimeZone(date, resolvedTimeZone, date_format, {
+      let formatted = format(date, date_format, {
+        in: tz(resolvedTimeZone),
         locale: dateFnsLocale,
       });
       if (date_format.includes("a") || date_format.includes("aaa")) {

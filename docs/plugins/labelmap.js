@@ -4,7 +4,7 @@ module.exports = function (context, options) {
     configureWebpack(config, isServer, utils) {
       return {
         module: {
-          rules: [{ test: /\.txt$/, use: 'raw-loader' }],
+          rules: [{ test: /\.txt$/, type: 'asset/source' }],
         },
       };
     },

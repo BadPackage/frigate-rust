@@ -12,7 +12,6 @@ const config: Config = {
   url: "https://docs.frigate.video",
   baseUrl: "/",
   onBrokenLinks: "throw",
-  onBrokenMarkdownLinks: "warn",
   favicon: "img/branding/favicon.ico",
   organizationName: "blakeblackshear",
   projectName: "frigate",
@@ -23,6 +22,7 @@ const config: Config = {
     "@inkeep/docusaurus/searchBar",
   ],
   markdown: {
+    hooks: { onBrokenMarkdownLinks: "warn" },
     mermaid: true,
   },
   i18n: {
@@ -176,7 +176,7 @@ const config: Config = {
     },
   },
   plugins: [
-    path.resolve(__dirname, "plugins", "raw-loader"),
+    path.resolve(__dirname, "plugins", "labelmap"),
     path.resolve(__dirname, "plugins", "yaml-loader"),
     [
       "docusaurus-plugin-openapi-docs",

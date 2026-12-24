@@ -44,9 +44,7 @@ export class ReviewPage extends BasePage {
   /** The filter popover content (desktop) or drawer (mobile). */
   get filterOverlay(): Locator {
     return this.page
-      .locator(
-        '[data-radix-popper-content-wrapper], [role="dialog"], [data-vaul-drawer]',
-      )
+      .locator('[data-radix-popper-content-wrapper], [role="dialog"]')
       .first();
   }
 }

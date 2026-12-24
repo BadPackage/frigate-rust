@@ -1,0 +1,50 @@
+name: Dependency audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    paths:
+      - ".github/workflows/dependency-audit.yml"
+      - "rust/**/Cargo.toml"
+      - "rust/Cargo.lock"
+      - "web/package*.json"
+      - "docs/package*.json"
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --locked --version 0.23.0
+      - run: cargo audit --file rust/Cargo.lock
+
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.x
+          package-manager-cache: false
+      - run: npm audit --package-lock-only
+        working-directory: web
+      - name: Audit documentation dependencies
+        working-directory: docs
+        shell: bash
+        # Postman pins Faker 5 and uses its legacy generators. Allow only
+        # the known helpers.fake advisory until Postman updates.
+        run: |
+          npm audit --package-lock-only --json --audit-level=critical | tee "$RUNNER_TEMP/docs-audit.json"
+          jq -e 'all(.vulnerabilities[].via[] | objects;
+            .name == "@faker-js/faker" and
+            .url == "https://github.com/advisories/GHSA-qxc2-j82w-r537"
+          )' "$RUNNER_TEMP/docs-audit.json"

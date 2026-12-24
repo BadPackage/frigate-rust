@@ -45,6 +45,8 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: "@", replacement: path.resolve(import.meta.dirname, "./src") },
+      // Monaco imports its own copy, bypassing the npm override.
+      { find: /^\.\/dompurify\/dompurify\.js$/, replacement: "dompurify" },
       // monaco-worker-manager (used by monaco-yaml) imports the editor worker
       // by its old file path, which monaco-editor's exports map no longer
       // allows since 0.56

@@ -6,6 +6,11 @@ resolver = "3"
 edition = "2024"
 license = "MIT"
 
+# The published zmq-sys 0.12.0 still builds libzmq 4.3.4. Drop this patch
+# once the published bindings use zeromq-src 0.3 (libzmq 4.3.5) or newer.
+[patch.crates-io]
+zmq-sys = { git = "https://github.com/erickt/rust-zmq", rev = "5d78967001abb1aece2fba878d6151cb66cd1767" }
+
 [profile.release]
 codegen-units = 1
 lto = true

@@ -192,6 +192,32 @@ test.describe("Navigation — mobile @critical @mobile", () => {
     ).toBeVisible();
   });
 
+  test("the menu drawer dismisses on a downward drag", async ({
+    frigateApp,
+  }) => {
+    test.skip(!frigateApp.isMobile, "Mobile-only");
+    const { page } = frigateApp;
+    await frigateApp.goto("/");
+    const menu = page.getByRole("button", { name: "Menu", exact: true });
+    await menu.click();
+    const drawer = page.getByRole("dialog");
+    const handle = drawer.getByRole("button", { name: "Close", exact: true });
+    await handle.hover();
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    for (const distance of [20, 100]) {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + distance, { steps: 5 });
+      await page.mouse.up();
+      if (distance === 20)
+        await expect(drawer).toHaveAttribute("data-state", "open");
+    }
+    await expect(drawer).toHaveCount(0);
+    await expect(menu).toBeFocused();
+  });
+
   test("the menu drawer reaches settings", async ({ frigateApp }) => {
     test.skip(!frigateApp.isMobile, "Mobile-only");
     const { page } = frigateApp;
