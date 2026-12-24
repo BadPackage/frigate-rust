@@ -158,10 +158,11 @@ pub struct RecordingRowInput {
     pub audio_duration: Option<f64>,
 }
 
-/// Insert a batch of recording rows with per-row fallback on unique path conflicts.
-pub fn insert_many_recordings(db: &CoreDb, rows: &[RecordingRowInput]) {
+/// Insert a batch of recording rows, falling back to one at a time. Returns the
+/// rows to try again: those that failed for another reason than being stored.
+pub fn insert_many_recordings(db: &CoreDb, rows: Vec<RecordingRowInput>) -> Vec<RecordingRowInput> {
     if rows.is_empty() {
-        return;
+        return rows;
     }
     let mut conn = db.lock();
     let batch_res = (|| -> Result<(), rusqlite::Error> {
@@ -174,7 +175,7 @@ pub fn insert_many_recordings(db: &CoreDb, rows: &[RecordingRowInput]) {
                   has_audio, audio_rate, audio_codec, video_codec, keyframes, audio_duration)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             )?;
-            for r in rows {
+            for r in &rows {
                 stmt.execute(params![
                     r.id,
                     r.camera,
@@ -201,13 +202,14 @@ pub fn insert_many_recordings(db: &CoreDb, rows: &[RecordingRowInput]) {
         tx.commit()
     })();
 
-    if batch_res.is_ok() {
-        return;
-    }
+    let Err(e) = batch_res else {
+        return Vec::new();
+    };
 
-    crate::warning!("Batch recording insert failed, inserting rows individually");
+    crate::warning!("Batch recording insert failed, inserting rows individually: {e}");
+    let mut failed = Vec::new();
     for r in rows {
-        if let Err(e) = conn.execute(
+        let inserted = conn.execute(
             "INSERT INTO recordings
              (id, camera, stream_type, path, start_time, end_time, duration,
               motion, objects, regions, dBFS, segment_size, motion_heatmap,
@@ -234,10 +236,25 @@ pub fn insert_many_recordings(db: &CoreDb, rows: &[RecordingRowInput]) {
                 r.keyframes,
                 r.audio_duration,
             ],
-        ) {
-            crate::warning!("Skipping recording that is already stored ({}): {e}", r.path);
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                crate::warning!(
+                    "Skipping recording that is already stored ({}): {e}",
+                    r.path
+                );
+            }
+            Err(e) => {
+                crate::error!(
+                    "Failed storing recording {}, trying again later: {e}",
+                    r.path
+                );
+                failed.push(r);
+            }
         }
     }
+    failed
 }
 
 /// Parse `{camera}@{YYYYmmddHHMMSS+zzzz}.mp4` or `{camera}@sub@{YYYYmmddHHMMSS+zzzz}.mp4`.
@@ -402,6 +419,7 @@ pub struct RecordingMaintainer {
     end_time_cache: HashMap<PathBuf, CachedSegmentMeta>,
     last_segment_end: HashMap<(String, String), f64>,
     unexpected_files_logged: HashSet<String>,
+    unsaved_rows: Vec<RecordingRowInput>,
     pub_sink: Option<RecordingPubSink>,
 }
 
@@ -416,6 +434,7 @@ impl RecordingMaintainer {
             end_time_cache: HashMap::new(),
             last_segment_end: HashMap::new(),
             unexpected_files_logged: HashSet::new(),
+            unsaved_rows: Vec::new(),
             pub_sink: None,
         }
     }
@@ -680,7 +699,7 @@ impl RecordingMaintainer {
             }
         }
 
-        let mut rows_to_insert: Vec<RecordingRowInput> = Vec::new();
+        let mut rows_to_insert = std::mem::take(&mut self.unsaved_rows);
 
         for ((cam, st), segments) in grouped {
             let Some(cam_cfg) = cfg.cameras.get(&cam) else {
@@ -806,9 +825,7 @@ impl RecordingMaintainer {
             }
         }
 
-        if !rows_to_insert.is_empty() {
-            insert_many_recordings(&self.db, &rows_to_insert);
-        }
+        self.unsaved_rows = insert_many_recordings(&self.db, rows_to_insert);
     }
 
     fn query_reviews(
@@ -1355,6 +1372,47 @@ mod tests {
     }
     use super::*;
     use crate::config::{CoreConfig, shared_config};
+
+    #[test]
+    fn rows_that_fail_to_save_are_returned_unless_stored_already() {
+        let db = CoreDb::open_in_memory().unwrap();
+        let row = |id: &str| RecordingRowInput {
+            id: id.into(),
+            camera: "front".into(),
+            stream_type: "main".into(),
+            path: format!("/{id}.mp4"),
+            start_time: 1.0,
+            end_time: 2.0,
+            duration: 1.0,
+            motion: 0,
+            objects: 0,
+            regions: 0,
+            dbfs: 0,
+            segment_size: 1.0,
+            motion_heatmap: None,
+            has_audio: None,
+            audio_rate: None,
+            audio_codec: None,
+            video_codec: None,
+            keyframes: None,
+            audio_duration: None,
+        };
+        let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON recordings WHEN NEW.id = 'b'
+                      BEGIN SELECT abs(-9223372036854775808); END";
+        db.lock().execute_batch(refuse).unwrap();
+        let failed = insert_many_recordings(&db, vec![row("a"), row("b"), row("c")]);
+        assert_eq!(failed.iter().map(|r| &r.id).collect::<Vec<_>>(), ["b"]);
+
+        db.lock().execute_batch("DROP TRIGGER refuse").unwrap();
+        let mut again = failed;
+        again.push(row("a"));
+        assert!(insert_many_recordings(&db, again).is_empty());
+        let count: i64 = db
+            .lock()
+            .query_row("SELECT count(*) FROM recordings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+    }
 
     #[test]
     fn parses_main_and_sub_cache_filenames() {

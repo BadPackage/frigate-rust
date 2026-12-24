@@ -3,12 +3,12 @@ pub mod stream;
 
 use crate::config::SharedConfig;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use frigate_config::FrigateConfig;
+use frigate_config::types::CameraConfig;
 use serde_json::{Value, json};
 
 use crate::api::auth::random_hex;
@@ -145,6 +145,9 @@ impl SupervisionManager {
         refresh: bool,
     ) {
         let clips_dir = core_cfg.clips_dir.to_string_lossy();
+        if let Some(cam) = full_cfg.cameras.get(cam_name) {
+            create_camera_shm(Path::new("/dev/shm"), cam_name, cam);
+        }
         self.stream.sync_camera(full_cfg, cam_name);
         self.stream.sync_output(full_cfg, &clips_dir);
         self.inference
@@ -162,6 +165,9 @@ impl SupervisionManager {
         db: Option<&crate::db::CoreDb>,
     ) {
         let clips_dir = core_cfg.clips_dir.to_string_lossy();
+        for (name, cam) in &new_cfg.cameras {
+            create_camera_shm(Path::new("/dev/shm"), name, cam);
+        }
         self.stream.sync_streams(new_cfg);
         for cam_name in old_cfg.cameras.keys().chain(new_cfg.cameras.keys()) {
             if new_cfg.cameras.contains_key(cam_name) && old_cfg.cameras.contains_key(cam_name) {
@@ -182,6 +188,11 @@ impl SupervisionManager {
         }
         self.stream.sync_output(new_cfg, &clips_dir);
         self.inference.sync_enrichments(new_cfg, core_cfg);
+        for name in old_cfg.cameras.keys() {
+            if !new_cfg.cameras.contains_key(name) {
+                remove_camera_shm(Path::new("/dev/shm"), name);
+            }
+        }
     }
 }
 
@@ -253,37 +264,48 @@ pub fn apply_runtime_state_to_configs(
     core_cfg.full_config_json = serde_json::to_value(&*full_cfg).ok();
 }
 
+const FRAME_SLOTS: u64 = 8;
+
 fn precreate_camera_shm(cfg: &FrigateConfig) {
-    for (cam_name, cam) in &cfg.cameras {
-        if !cam.enabled {
-            continue;
+    for (name, cam) in &cfg.cameras {
+        remove_camera_shm(Path::new("/dev/shm"), name);
+        create_camera_shm(Path::new("/dev/shm"), name, cam);
+    }
+}
+
+fn camera_shm_files(dir: &Path, camera: &str) -> impl Iterator<Item = PathBuf> {
+    let frames = (0..FRAME_SLOTS).map(move |slot| dir.join(format!("{camera}_frame{slot}")));
+    std::iter::once(dir.join(format!("{camera}_frame_times"))).chain(frames)
+}
+
+/// Make room for the frames of a camera. Readers keep a file mapped until it is
+/// replaced, so files that are too small make way for new ones.
+fn create_camera_shm(dir: &Path, name: &str, cam: &CameraConfig) {
+    if !cam.enabled {
+        return;
+    }
+    let width = u64::from(cam.detect.width.unwrap_or(1280));
+    let height = u64::from(cam.detect.height.unwrap_or(720));
+    let frame = width * height * 3 / 2;
+    let sizes = std::iter::once(FRAME_SLOTS * 8).chain(std::iter::repeat(frame));
+    let files: Vec<(PathBuf, u64)> = camera_shm_files(dir, name).zip(sizes).collect();
+    let fits = |(path, size): &(PathBuf, u64)| {
+        std::fs::metadata(path).is_ok_and(|file| file.len() >= *size)
+    };
+    if files.iter().all(fits) {
+        return;
+    }
+    remove_camera_shm(dir, name);
+    for (path, size) in files {
+        if let Err(e) = std::fs::File::create(&path).and_then(|file| file.set_len(size)) {
+            crate::error!("Failed to create {}: {e}", path.display());
         }
-        let w = cam.detect.width.unwrap_or(1280) as u64;
-        let h = cam.detect.height.unwrap_or(720) as u64;
-        let frame_bytes = (w * h * 3) / 2;
-        let slots = 8u64;
-        let times_path = PathBuf::from(format!("/dev/shm/{cam_name}_frame_times"));
-        if let Ok(f) = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&times_path)
-        {
-            let _ = f.set_len(slots * 8);
-        }
-        for i in 0..slots {
-            let p = PathBuf::from(format!("/dev/shm/{cam_name}_frame{i}"));
-            if let Ok(f) = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&p)
-            {
-                let _ = f.set_len(frame_bytes);
-            }
-        }
+    }
+}
+
+fn remove_camera_shm(dir: &Path, name: &str) {
+    for path in camera_shm_files(dir, name) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -865,5 +887,39 @@ pub fn core_config_from_frigate(cfg: &FrigateConfig, config_dir: &Path) -> CoreC
         full_config_json: serde_json::to_value(cfg).ok(),
         config_schema_json: Some(frigate_config::generate_config_schema()),
         ..CoreConfig::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn frame_buffers_are_replaced_only_when_too_small() {
+        let dir = std::env::temp_dir().join(format!("frigate-shm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cam = CameraConfig {
+            enabled: true,
+            ..CameraConfig::default()
+        };
+        let frame = || std::fs::metadata(dir.join("yard_frame7")).unwrap();
+        let mut resize = |width, height| {
+            cam.detect.width = Some(width);
+            cam.detect.height = Some(height);
+            create_camera_shm(&dir, "yard", &cam);
+        };
+        resize(64, 32);
+        let first = frame();
+        assert_eq!(first.len(), 64 * 32 * 3 / 2);
+        resize(32, 32);
+        assert_eq!(frame().ino(), first.ino());
+        let held = std::fs::File::open(dir.join("yard_frame7")).unwrap();
+        resize(128, 64);
+        assert_ne!(frame().ino(), held.metadata().unwrap().ino());
+        assert_eq!(frame().len(), 128 * 64 * 3 / 2);
+        remove_camera_shm(&dir, "yard");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

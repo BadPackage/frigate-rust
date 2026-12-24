@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::tz::TimeZone;
 use rusqlite::params;
@@ -426,14 +427,7 @@ impl Exporter<'_> {
     }
 
     fn vod_url(&self, run: &Run) -> String {
-        format!(
-            "http://127.0.0.1:{}/vod/{}/{}/start/{}/end/{}/index.m3u8",
-            self.cfg.internal_port,
-            self.req.camera,
-            if run.is_main { "main" } else { "sub" },
-            run.start,
-            run.end,
-        )
+        vod_url(self.cfg, &self.req.camera, run.is_main, run.start, run.end)
     }
 
     fn preview_input(&self) -> Result<(Input, Option<PathBuf>, f64, bool), String> {
@@ -606,44 +600,74 @@ impl Exporter<'_> {
         expected: f64,
         on_progress: &dyn Fn(f64),
     ) -> Result<(), String> {
-        on_progress(0.0);
-        let mut child = Command::new("nice")
-            .args(["-n", "19", &self.cfg.ffmpeg_path])
-            .args(split(
-                "-hide_banner -loglevel warning -nostdin -nostats -progress pipe:2 -y",
-            ))
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("starting FFmpeg: {e}"))?;
+        run_ffmpeg(self.cfg, args, expected, on_progress, None)
+    }
+}
 
-        let mut log: Vec<String> = Vec::new();
-        if let Some(stderr) = child.stderr.take() {
-            for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
-                let line = String::from_utf8_lossy(&line).trim().to_string();
-                if let Some(us) = line.strip_prefix("out_time_us=") {
-                    if let Ok(us) = us.parse::<f64>()
-                        && expected > 0.0
-                    {
-                        on_progress((us / 1e4 / expected).clamp(0.0, 100.0));
-                    }
-                } else if !line.is_empty() && (line.contains(' ') || !line.contains('=')) {
-                    if log.len() == 20 {
-                        log.remove(0);
-                    }
-                    log.push(line);
+/// Run FFmpeg at a low priority, ending it early once `stopped` is set.
+pub fn run_ffmpeg(
+    cfg: &CoreConfig,
+    args: &[String],
+    expected: f64,
+    on_progress: &dyn Fn(f64),
+    stopped: Option<&AtomicBool>,
+) -> Result<(), String> {
+    on_progress(0.0);
+    let mut child = Command::new("nice")
+        .args(["-n", "19", &cfg.ffmpeg_path])
+        .args(split(
+            "-hide_banner -loglevel warning -nostdin -nostats -progress pipe:2 -y",
+        ))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("starting FFmpeg: {e}"))?;
+
+    let mut log: Vec<String> = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line).trim().to_string();
+            if let Some(us) = line.strip_prefix("out_time_us=") {
+                let done = us.parse::<f64>().unwrap_or(0.0) / 1e4;
+                if expected > 0.0 {
+                    on_progress((done / expected).clamp(0.0, 100.0));
                 }
+                if stopped.is_some_and(|stopped| stopped.load(Ordering::Relaxed)) {
+                    let _ = child.kill();
+                }
+            } else if !line.is_empty() && (line.contains(' ') || !line.contains('=')) {
+                if log.len() == 20 {
+                    log.remove(0);
+                }
+                log.push(line);
             }
         }
-        let status = child.wait().map_err(|e| e.to_string())?;
-        if status.success() {
-            on_progress(100.0);
-            return Ok(());
-        }
-        Err(format!("FFmpeg failed ({status}): {}", log.join("; ")))
     }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        on_progress(100.0);
+        return Ok(());
+    }
+    Err(format!("FFmpeg failed ({status}): {}", log.join("; ")))
+}
+
+pub fn vod_url(cfg: &CoreConfig, camera: &str, is_main: bool, start: f64, end: f64) -> String {
+    format!(
+        "http://127.0.0.1:{}/vod/{camera}/{}/start/{start}/end/{end}/index.m3u8",
+        cfg.internal_port,
+        if is_main { "main" } else { "sub" },
+    )
+}
+
+pub(super) fn probe_duration(cfg: &CoreConfig, path: &str) -> Option<f64> {
+    let out = Command::new(&cfg.ffprobe_path)
+        .args(split("-v error -show_entries format=duration -of csv=p=0"))
+        .arg(path)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 struct Input {

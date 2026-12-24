@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use image::imageops::FilterType;
-use image::{ImageBuffer, Rgb};
 use memmap2::Mmap;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -191,38 +190,10 @@ fn write_review_thumb_from_yuv(
     crop: Option<(u32, u32, u32, u32)>,
     dest: &Path,
 ) -> bool {
-    let y_plane_len = (frame_w as usize) * (frame_h as usize);
-    let uv_plane_len = y_plane_len / 4;
-    if yuv.len() < y_plane_len + 2 * uv_plane_len || frame_w < 2 || frame_h < 2 {
+    let Some(rgb) = crate::images::rgb_region(yuv, frame_w, frame_h, crop) else {
         return false;
-    }
-
-    let (x1, y1, x2, y2) = crop.unwrap_or((0, 0, frame_w, frame_h));
-    let cw = x2.saturating_sub(x1).max(1);
-    let ch = y2.saturating_sub(y1).max(1);
-
-    let y_plane = &yuv[..y_plane_len];
-    let u_plane = &yuv[y_plane_len..y_plane_len + uv_plane_len];
-    let v_plane = &yuv[y_plane_len + uv_plane_len..y_plane_len + 2 * uv_plane_len];
-    let half_w = (frame_w / 2) as usize;
-
-    let mut rgb = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(cw, ch);
-    for dy in 0..ch {
-        let sy = (y1 + dy).min(frame_h - 1) as usize;
-        let uv_row = (sy / 2) * half_w;
-        let y_row = sy * frame_w as usize;
-        for dx in 0..cw {
-            let sx = (x1 + dx).min(frame_w - 1) as usize;
-            let yv = y_plane[y_row + sx] as f32;
-            let uv_idx = uv_row + (sx / 2);
-            let u = u_plane[uv_idx] as f32 - 128.0;
-            let v = v_plane[uv_idx] as f32 - 128.0;
-            let r = (yv + 1.402 * v).clamp(0.0, 255.0) as u8;
-            let g = (yv - 0.344_136 * u - 0.714_136 * v).clamp(0.0, 255.0) as u8;
-            let b = (yv + 1.772 * u).clamp(0.0, 255.0) as u8;
-            rgb.put_pixel(dx, dy, Rgb([r, g, b]));
-        }
-    }
+    };
+    let (cw, ch) = rgb.dimensions();
 
     let target_w = (((THUMB_HEIGHT as f64) * (cw as f64) / (ch as f64)) as u32).max(1);
     let resized = image::imageops::resize(&rgb, target_w, THUMB_HEIGHT, FilterType::Triangle);

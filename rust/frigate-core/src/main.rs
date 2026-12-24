@@ -319,6 +319,9 @@ async fn run_daemon() -> Result<(), String> {
             api_state.notices.clone(),
         );
         api_state.set_supervision(sup.clone());
+        api_state.autotracker.start(&api_state);
+        frigate_core::genai::descriptions::start(api_state.clone());
+        frigate_core::debug_replay::cleanup_stale(&api_state);
         Some(sup)
     } else {
         None

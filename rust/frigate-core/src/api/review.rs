@@ -960,10 +960,15 @@ async fn regenerate_review_description(
         );
     }
 
-    json_error(
-        StatusCode::NOT_IMPLEMENTED,
-        format!("GenAI review descriptions are not available yet; {review_id} was not regenerated"),
-    )
+    if state.genai.client_for_role("descriptions").is_none() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "No GenAI provider is assigned the descriptions role",
+        );
+    }
+    let message = format!("Review {review_id} description regeneration requested");
+    crate::genai::descriptions::regenerate_review(state, review_id);
+    json_ok(message)
 }
 
 async fn set_not_viewed(
@@ -1023,8 +1028,24 @@ async fn summarize_review(
     if let Err(resp) = require_full_camera_access(&headers, &cfg) {
         return resp;
     }
-    json_error(
-        StatusCode::NOT_IMPLEMENTED,
-        format!("GenAI review summaries are not available yet ({start_ts}-{end_ts})"),
-    )
+    if state.genai.client_for_role("descriptions").is_none() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "GenAI must be configured to use this feature.",
+        );
+    }
+    let summary = tokio::task::spawn_blocking(move || {
+        crate::genai::descriptions::summarize(&state, start_ts, end_ts)
+    })
+    .await;
+    match summary.map_err(|e| e.to_string()).flatten() {
+        Ok(summary) => Json(json!({ "success": true, "summary": summary })).into_response(),
+        Err(e) => {
+            crate::warning!("Failed to summarize review items: {e}");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to create summary.",
+            )
+        }
+    }
 }

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64_STD;
 use rusqlite::params;
 use serde_json::{Value, json};
 
@@ -15,6 +16,7 @@ use crate::bookkeeping::stats::GenAiStatsCache;
 use crate::config::CoreConfig;
 use crate::db::embeddings::TriggerRow;
 use crate::dispatcher::CoreDispatcher;
+use crate::genai::{EmbedInput, GenAiManager};
 
 fn handle_topic(
     topic: &str,
@@ -111,23 +113,21 @@ fn handle_topic(
                 disp.audio_activity.lock().unwrap().expire_all(disp, camera);
             }
         }
-        "genai_embed" => return json!([]),
-        "genai_transcribe" => return Value::Null,
         "ptz_autotrack_actions" => {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                crate::warning!(
-                    "PTZ autotracking is not available yet, so the camera will not move"
-                )
-            });
-            return Value::Null;
+            if let Some(api) = api {
+                api.autotracker.handle(api, data);
+            }
         }
         _ => disp.publish(topic, data.clone(), false, false, false),
     }
     Value::Null
 }
 
-fn update_event_description(data: &Value, disp: &CoreDispatcher, bk: &BookkeepingManager) {
+pub(crate) fn update_event_description(
+    data: &Value,
+    disp: &CoreDispatcher,
+    bk: &BookkeepingManager,
+) {
     let (Some(id), Some(description)) = (
         data.get("id").and_then(Value::as_str),
         data.get("description").and_then(Value::as_str),
@@ -229,12 +229,12 @@ impl CoreIpcServer {
 
         // Bind eagerly before returning so callers can connect immediately.
         let ctx = zmq::Context::new();
-        let rep = ctx
-            .socket(zmq::REP)
-            .map_err(|e| format!("core_comms REP socket failed: {e}"))?;
-        let _ = rep.set_linger(0);
-        let _ = rep.set_rcvtimeo(250);
-        rep.bind(&endpoint)
+        let router = ctx
+            .socket(zmq::ROUTER)
+            .map_err(|e| format!("core_comms socket failed: {e}"))?;
+        let _ = router.set_linger(0);
+        router
+            .bind(&endpoint)
             .map_err(|e| format!("core_comms bind {endpoint} failed: {e}"))?;
 
         info!("Core ZMQ IPC listening on {endpoint}");
@@ -243,21 +243,34 @@ impl CoreIpcServer {
             .name("core_ipc_rep".to_string())
             .spawn(move || {
                 let _ctx = ctx;
+                let (replies, finished) = std::sync::mpsc::channel::<Vec<Vec<u8>>>();
+                let mut waiting = 0;
                 while !stop_flag.load(Ordering::Acquire) {
-                    let raw = match rep.recv_string(0) {
-                        Ok(Ok(s)) => s,
-                        Ok(Err(_)) => {
-                            let _ = rep.send("[]", 0);
-                            continue;
-                        }
+                    while let Ok(reply) = finished.try_recv() {
+                        waiting -= 1;
+                        let _ = router.send_multipart(reply, 0);
+                    }
+                    let _ = router.set_rcvtimeo(if waiting > 0 { 10 } else { 250 });
+                    let mut frames = match router.recv_multipart(0) {
+                        Ok(frames) => frames,
                         Err(zmq::Error::EAGAIN) => continue,
                         Err(_) => break,
                     };
-
+                    let raw = frames.pop().unwrap_or_default();
+                    let raw = String::from_utf8(raw).unwrap_or_default();
+                    if let (Some(request), Some(api)) = (GenAiRequest::parse(&raw), &api) {
+                        // a provider can take a minute, and others need this thread
+                        let (genai, replies) = (api.genai.clone(), replies.clone());
+                        waiting += 1;
+                        thread::spawn(move || {
+                            frames.push(request.answer(&genai).to_string().into_bytes());
+                            let _ = replies.send(frames);
+                        });
+                        continue;
+                    }
                     let reply = handle_request(&raw, &dispatcher, &bookkeeping, api.as_ref());
-                    let reply_str =
-                        serde_json::to_string(&reply).unwrap_or_else(|_| "[]".to_string());
-                    let _ = rep.send(&reply_str, 0);
+                    frames.push(reply.to_string().into_bytes());
+                    let _ = router.send_multipart(frames, 0);
                 }
             })
             .map_err(|e| format!("failed spawning core_ipc_rep: {e}"))?;
@@ -279,6 +292,67 @@ impl CoreIpcServer {
 impl Drop for CoreIpcServer {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+enum GenAiRequest {
+    Embed(Vec<EmbedInput>),
+    Transcribe { wav: Vec<u8>, language: String },
+}
+
+impl GenAiRequest {
+    fn parse(raw: &str) -> Option<Self> {
+        if !raw.starts_with("[\"genai_") {
+            return None;
+        }
+        let (topic, data): (String, Value) = serde_json::from_str(raw).ok()?;
+        let decode = |text: &str| B64_STD.decode(text).ok();
+        match topic.as_str() {
+            "genai_embed" => {
+                let images = data["embedding_type"] == "vision";
+                let inputs = data["inputs"].as_array()?.iter().map(|input| {
+                    let input = input.as_str()?;
+                    if images {
+                        crate::images::to_jpeg(decode(input)?).map(EmbedInput::Jpeg)
+                    } else {
+                        Some(EmbedInput::Text(input.to_string()))
+                    }
+                });
+                Some(Self::Embed(inputs.collect::<Option<_>>()?))
+            }
+            "genai_transcribe" => Some(Self::Transcribe {
+                wav: decode(data["audio_b64"].as_str()?)?,
+                language: data["language"].as_str().unwrap_or_default().to_string(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn answer(self, genai: &GenAiManager) -> Value {
+        let (role, result) = match self {
+            Self::Embed(inputs) => {
+                let client = genai.client_for_role("embeddings");
+                let result = client.map(|(_, _, c)| c.embed(&inputs).map(|v| json!(v)));
+                ("embeddings", result)
+            }
+            Self::Transcribe { wav, language } => {
+                let client = genai.client_for_role("transcribe");
+                let result =
+                    client.map(|(_, _, c)| c.transcribe(&wav, Some(&language)).map(Value::String));
+                ("transcribe", result)
+            }
+        };
+        match result {
+            Some(Ok(value)) => value,
+            Some(Err(e)) => {
+                crate::warning!("The GenAI {role} request failed: {e}");
+                Value::Null
+            }
+            None => {
+                crate::warning!("No GenAI provider has the {role} role");
+                Value::Null
+            }
+        }
     }
 }
 

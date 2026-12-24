@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use serde_json::{Map, Value, json};
 
-use super::{ChatResult, ChatToolCall};
+use super::{ChatResult, ChatToolCall, EmbedInput};
 
 #[derive(Debug, Clone)]
 pub struct GeminiClient {
@@ -132,10 +132,14 @@ impl GeminiClient {
         &self,
         prompt: &str,
         images_jpeg: &[Vec<u8>],
+        captions: &[String],
         response_schema: Option<&Value>,
     ) -> Result<String, String> {
         let mut parts = vec![json!({ "text": prompt })];
-        for img in images_jpeg {
+        for (index, img) in images_jpeg.iter().enumerate() {
+            if let Some(caption) = captions.get(index) {
+                parts.push(json!({ "text": caption }));
+            }
             parts.push(json!({
                 "inlineData": {
                     "mimeType": "image/jpeg",
@@ -306,8 +310,58 @@ impl GeminiClient {
     }
 
     fn post_generate_content(&self, body: &Value) -> Result<ChatResult, String> {
+        parse_gemini_response(&self.call("generateContent", body)?)
+    }
+
+    pub fn embed(&self, inputs: &[EmbedInput]) -> Result<Vec<Vec<f32>>, String> {
+        inputs
+            .iter()
+            .map(|input| {
+                let part = match input {
+                    EmbedInput::Text(text) if text.starts_with("task:") => json!({ "text": text }),
+                    EmbedInput::Text(text) => {
+                        json!({ "text": format!("task: search result | query: {text}") })
+                    }
+                    EmbedInput::Jpeg(image) => inline_data("image/jpeg", image),
+                };
+                let body = json!({
+                    "content": { "parts": [part] },
+                    "outputDimensionality": super::EMBEDDING_LENGTH,
+                });
+                let reply: Value = serde_json::from_str(&self.call("embedContent", &body)?)
+                    .map_err(|e| format!("JSON parse: {e}"))?;
+                super::embedding(&reply["embedding"]["values"])
+                    .ok_or_else(|| "The embeddings reply had no vector".to_string())
+            })
+            .collect()
+    }
+
+    pub fn transcribe(&self, wav: &[u8], language: Option<&str>) -> Result<String, String> {
+        if wav.len() > MAX_INLINE_AUDIO {
+            return Err("The audio is too long for Gemini".to_string());
+        }
+        let parts = json!([
+            { "text": super::transcription_prompt(language) },
+            inline_data("audio/wav", wav),
+        ]);
+        let reply = self.post_generate_content(&json!({
+            "contents": [{ "role": "user", "parts": parts }],
+            "generationConfig": { "candidateCount": 1 },
+        }))?;
+        Ok(reply.content.unwrap_or_default().trim().to_string())
+    }
+
+    pub fn count_tokens(&self, image: Option<&[u8]>) -> Option<u64> {
+        let mut parts = vec![json!({ "text": "." })];
+        parts.extend(image.map(|image| inline_data("image/jpeg", image)));
+        let body = json!({ "contents": [{ "role": "user", "parts": parts }] });
+        let reply: Value = serde_json::from_str(&self.call("countTokens", &body).ok()?).ok()?;
+        reply["totalTokens"].as_u64()
+    }
+
+    fn call(&self, method: &str, body: &Value) -> Result<String, String> {
         let url = format!(
-            "{}/{}/{}:generateContent",
+            "{}/{}/{}:{method}",
             self.base_url,
             self.api_version,
             self.model_path()
@@ -330,7 +384,7 @@ impl GeminiClient {
                     let status = r.status().as_u16();
                     let text = r.body_mut().read_to_string().unwrap_or_default();
                     if (200..300).contains(&status) {
-                        return parse_gemini_response(&text);
+                        return Ok(text);
                     }
                     last_err = format!("Gemini HTTP {status}: {text}");
                     if !matches!(status, 429 | 500 | 502 | 503 | 504) || attempt == 2 {
@@ -348,6 +402,12 @@ impl GeminiClient {
         }
         Err(last_err)
     }
+}
+
+const MAX_INLINE_AUDIO: usize = 14 * 1024 * 1024;
+
+fn inline_data(mime_type: &str, data: &[u8]) -> Value {
+    json!({ "inlineData": { "mimeType": mime_type, "data": B64_STD.encode(data) } })
 }
 
 fn parse_gemini_response(text: &str) -> Result<ChatResult, String> {

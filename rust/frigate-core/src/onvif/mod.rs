@@ -141,6 +141,7 @@ pub struct CameraOnvifState {
     pub profiles: Vec<(String, String)>,
     pub fov_range: Option<((f64, f64), (f64, f64))>,
     pub fov_space_uri: Option<String>,
+    pub zoom_range: Option<(f64, f64)>,
     pub init_failures: u32,
     pub last_failure: Option<Instant>,
 }
@@ -160,6 +161,109 @@ impl CameraOnvifState {
         let env = soap_envelope(&hdr, body);
         soap_post(url, &env, Duration::from_secs(5))
     }
+
+    fn ptz_request(&self, operation: &str, content: &str) -> Result<String, String> {
+        let url = self
+            .ptz_url
+            .as_deref()
+            .ok_or("PTZ service not supported on camera")?;
+        let token = xml_escape(&self.profile_token);
+        self.send_authed(
+            url,
+            &format!("<tptz:{operation}><tptz:ProfileToken>{token}</tptz:ProfileToken>{content}</tptz:{operation}>"),
+        )
+    }
+
+    /// Pan and tilt by -1 to 1, where 1 is half the field of view.
+    pub fn relative_move(&self, pan: f64, tilt: f64, zoom: f64) -> Result<(), String> {
+        let (Some((x, y)), Some(space)) = (self.fov_range, self.fov_space_uri.as_deref()) else {
+            return Err("Relative moves are not supported by the camera".to_string());
+        };
+        let scale =
+            |v: f64, (min, max): Range| min + (v.clamp(-1.0, 1.0) + 1.0) * 0.5 * (max - min);
+        let (pan, tilt) = (scale(pan, x), scale(tilt, y));
+        let space = xml_escape(space);
+        let (zoom_move, zoom_speed) = if zoom != 0.0 && self.has_feature("zoom-r") {
+            (format!(r#"<tt:Zoom x="{zoom}"/>"#), r#"<tt:Zoom x="1"/>"#)
+        } else {
+            (String::new(), "")
+        };
+        self.ptz_request(
+            "RelativeMove",
+            &format!(
+                r#"<tptz:Translation><tt:PanTilt x="{pan}" y="{tilt}" space="{space}"/>{zoom_move}</tptz:Translation><tptz:Speed><tt:PanTilt x="1" y="1"/>{zoom_speed}</tptz:Speed>"#
+            ),
+        )
+        .map(|_| ())
+    }
+
+    /// Zoom to a level from 0 (all the way out) to 1.
+    pub fn zoom_to(&self, level: f64) -> Result<(), String> {
+        let (min, max) = self
+            .zoom_range
+            .ok_or("Absolute zoom is not supported by the camera")?;
+        let zoom = min + level.clamp(0.0, 1.0) * (max - min);
+        self.ptz_request(
+            "AbsoluteMove",
+            &format!(
+                r#"<tptz:Position><tt:Zoom x="{zoom}"/></tptz:Position><tptz:Speed><tt:Zoom x="1"/></tptz:Speed>"#
+            ),
+        )
+        .map(|_| ())
+    }
+
+    pub fn goto_preset(&self, name: &str) -> Result<(), String> {
+        let token = self
+            .presets
+            .get(&name.to_ascii_lowercase())
+            .ok_or_else(|| format!("Preset '{name}' not found"))?;
+        let token = xml_escape(token);
+        self.ptz_request(
+            "GotoPreset",
+            &format!("<tptz:PresetToken>{token}</tptz:PresetToken>"),
+        )
+        .map(|_| ())
+    }
+
+    pub fn reports_move_status(&self) -> bool {
+        self.ptz_url
+            .as_deref()
+            .and_then(|url| self.send_authed(url, "<tptz:GetServiceCapabilities/>").ok())
+            .and_then(|xml| extract_attr(&xml, "MoveStatus"))
+            .is_some_and(|v| v == "true" || v == "1")
+    }
+
+    pub fn status(&self) -> Result<PtzStatus, String> {
+        parse_status(&self.ptz_request("GetStatus", "")?, self.zoom_range)
+            .ok_or_else(|| "The camera does not report whether it is moving".to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PtzStatus {
+    pub moving: bool,
+    /// From 0 (all the way out) to 1.
+    pub zoom: Option<f64>,
+}
+
+fn parse_status(xml: &str, zoom_range: Option<Range>) -> Option<PtzStatus> {
+    let status = extract_all_blocks(xml, "MoveStatus").into_iter().next()?;
+    let pan_tilt = extract_tag_text(&status, "PanTilt")
+        .or_else(|| extract_tag_text(&status, "MoveStatus"))
+        .filter(|s| s == "IDLE" || s == "MOVING")?;
+    let zooming = extract_tag_text(&status, "Zoom").is_some_and(|s| s != "IDLE");
+    let zoom = zoom_range.and_then(|(min, max)| {
+        let position = extract_all_blocks(xml, "Position").into_iter().next()?;
+        let tag = Regex::new(r"<(?:[A-Za-z0-9_-]+:)?Zoom\b[^>]*>").ok()?;
+        let level: f64 = extract_attr(tag.find(&position)?.as_str(), "x")?
+            .parse()
+            .ok()?;
+        (max > min).then(|| ((level - min) / (max - min)).clamp(0.0, 1.0))
+    });
+    Some(PtzStatus {
+        moving: pan_tilt == "MOVING" || zooming,
+        zoom,
+    })
 }
 
 /// ONVIF PTZ controller managing all configured ONVIF cameras.
@@ -243,6 +347,7 @@ impl OnvifController {
                                 profiles: Vec::new(),
                                 fov_range: None,
                                 fov_space_uri: None,
+                                zoom_range: None,
                                 init_failures: 0,
                                 last_failure: None,
                             });
@@ -354,15 +459,7 @@ impl OnvifController {
                 }
             }
             other if other.starts_with("preset_") => {
-                let pname = &other["preset_".len()..];
-                let Some(ptok) = st.presets.get(pname) else {
-                    return Err(format!("Preset '{pname}' not found"));
-                };
-                let ptok_esc = xml_escape(ptok);
-                let body = format!(
-                    r#"<tptz:GotoPreset><tptz:ProfileToken>{tok}</tptz:ProfileToken><tptz:PresetToken>{ptok_esc}</tptz:PresetToken></tptz:GotoPreset>"#
-                );
-                st.send_authed(ptz_url, &body)?;
+                st.goto_preset(&other["preset_".len()..])?;
             }
             other if other.starts_with("move_relative_") => {
                 let numbers: Result<Vec<f64>, _> = other["move_relative_".len()..]
@@ -374,25 +471,7 @@ impl OnvifController {
                     Ok([pan, tilt, zoom]) => (*pan, *tilt, *zoom),
                     _ => return Err(format!("Invalid relative move '{raw_cmd}'")),
                 };
-                let (Some(((xmin, xmax), (ymin, ymax))), Some(space)) =
-                    (st.fov_range, st.fov_space_uri.as_deref())
-                else {
-                    return Err("Relative moves are not supported by the camera".to_string());
-                };
-                let scale = |v: f64, min: f64, max: f64| {
-                    min + (v.clamp(-1.0, 1.0) + 1.0) * 0.5 * (max - min)
-                };
-                let (pan, tilt) = (scale(pan, xmin, xmax), scale(tilt, ymin, ymax));
-                let space = xml_escape(space);
-                let (zoom_move, zoom_speed) = if zoom != 0.0 && st.has_feature("zoom-r") {
-                    (format!(r#"<tt:Zoom x="{zoom}"/>"#), r#"<tt:Zoom x="1"/>"#)
-                } else {
-                    (String::new(), "")
-                };
-                let body = format!(
-                    r#"<tptz:RelativeMove><tptz:ProfileToken>{tok}</tptz:ProfileToken><tptz:Translation><tt:PanTilt x="{pan}" y="{tilt}" space="{space}"/>{zoom_move}</tptz:Translation><tptz:Speed><tt:PanTilt x="1" y="1"/>{zoom_speed}</tptz:Speed></tptz:RelativeMove>"#
-                );
-                st.send_authed(ptz_url, &body)?;
+                st.relative_move(pan, tilt, zoom)?;
             }
             _ => return Err(format!("Unknown PTZ command '{raw_cmd}'")),
         }
@@ -470,13 +549,22 @@ fn fov_space(options: &str) -> Option<(String, (Range, Range))> {
         .find_map(|space| {
             let uri =
                 extract_tag_text(&space, "URI").filter(|u| u.contains("TranslationSpaceFov"))?;
-            let range = |axis: &str| -> Option<Range> {
-                let block = extract_all_blocks(&space, axis).into_iter().next()?;
-                let limit = |name: &str| extract_tag_text(&block, name)?.parse::<f64>().ok();
-                Some((limit("Min")?, limit("Max")?))
-            };
-            Some((uri, (range("XRange")?, range("YRange")?)))
+            Some((
+                uri,
+                (axis_range(&space, "XRange")?, axis_range(&space, "YRange")?),
+            ))
         })
+}
+
+fn axis_range(space: &str, axis: &str) -> Option<Range> {
+    let block = extract_all_blocks(space, axis).into_iter().next()?;
+    let limit = |name: &str| extract_tag_text(&block, name)?.parse::<f64>().ok();
+    Some((limit("Min")?, limit("Max")?))
+}
+
+fn zoom_range(options: &str) -> Option<Range> {
+    let space = extract_all_blocks(options, "AbsoluteZoomPositionSpace");
+    axis_range(space.first()?, "XRange")
 }
 
 fn init_camera_onvif(cfg: &OnvifConfig) -> Result<CameraOnvifState, String> {
@@ -517,6 +605,7 @@ fn init_camera_onvif(cfg: &OnvifConfig) -> Result<CameraOnvifState, String> {
         profiles: Vec::new(),
         fov_range: None,
         fov_space_uri: None,
+        zoom_range: None,
         init_failures: 0,
         last_failure: None,
     };
@@ -597,6 +686,7 @@ fn init_camera_onvif(cfg: &OnvifConfig) -> Result<CameraOnvifState, String> {
             &format!("<tptz:GetConfigurationOptions><tptz:ConfigurationToken>{config}</tptz:ConfigurationToken></tptz:GetConfigurationOptions>"),
         );
         let profile = xml_escape(&state.profile_token);
+        let options = options.unwrap_or_default();
         let reports_position = || {
             let body = format!(
                 "<tptz:GetStatus><tptz:ProfileToken>{profile}</tptz:ProfileToken></tptz:GetStatus>"
@@ -605,9 +695,10 @@ fn init_camera_onvif(cfg: &OnvifConfig) -> Result<CameraOnvifState, String> {
                 .send_authed(url, &body)
                 .is_ok_and(|xml| !extract_all_blocks(&xml, "Position").is_empty())
         };
-        if let Some((uri, range)) = options.ok().and_then(|xml| fov_space(&xml))
+        if let Some((uri, range)) = fov_space(&options)
             && reports_position()
         {
+            state.zoom_range = zoom_range(&options);
             state.fov_space_uri = Some(uri);
             state.fov_range = Some(range);
             state.features.push("pt-r-fov".to_string());
@@ -751,6 +842,31 @@ pub fn probe_onvif_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_tells_whether_the_camera_moves_and_how_far_it_is_zoomed() {
+        let status = |pan_tilt: &str, zoom: &str| {
+            format!(
+                r#"<tptz:PTZStatus><tt:Position><tt:PanTilt x="0.1" y="0"/><tt:Zoom x="0.75" space="s"/></tt:Position><tt:MoveStatus><tt:PanTilt>{pan_tilt}</tt:PanTilt><tt:Zoom>{zoom}</tt:Zoom></tt:MoveStatus></tptz:PTZStatus>"#
+            )
+        };
+        let range = Some((0.5, 1.0));
+        let idle = parse_status(&status("IDLE", "IDLE"), range).unwrap();
+        assert_eq!((idle.moving, idle.zoom), (false, Some(0.5)));
+        assert!(
+            parse_status(&status("MOVING", "IDLE"), range)
+                .unwrap()
+                .moving
+        );
+        assert!(
+            parse_status(&status("IDLE", "MOVING"), None)
+                .unwrap()
+                .moving
+        );
+        let plain = "<tt:MoveStatus>IDLE</tt:MoveStatus>";
+        assert!(!parse_status(plain, None).unwrap().moving);
+        assert_eq!(parse_status("<tptz:PTZStatus/>", None), None);
+    }
 
     #[test]
     fn the_fov_space_is_picked_from_the_options() {

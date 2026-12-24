@@ -10,10 +10,11 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::genai::monitor::WatchJob;
 use crate::genai::{ChatToolCall, default_chat_tool_definitions};
 
-use super::auth::{random_hex, require_camera_access, require_role};
-use super::state::{ApiState, json_error, unavailable};
+use super::auth::{get_current_user, random_hex, require_camera_access, require_role};
+use super::state::{ApiState, json_error};
 
 pub fn router() -> Router<ApiState> {
     Router::new()
@@ -170,6 +171,24 @@ fn execute_tool_inner(state: &ApiState, tool_name: &str, args: &Value) -> Result
                 .dispatcher
                 .receive_inbound(&format!("{cam}/{feature}/set"), json!(val));
             Ok(json!({ "success": true, "camera": cam, "feature": feature, "state": val }))
+        }
+        "start_camera_watch" => {
+            let watch: VlmMonitorBody =
+                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            if !state.cfg().cameras.contains_key(&watch.camera) {
+                return Err(format!("Unknown camera '{}'", watch.camera));
+            }
+            if state.genai.client_for_role("chat").is_none() {
+                return Err(NO_CHAT_PROVIDER.to_string());
+            }
+            let id = start_watch(state, watch, String::new())?;
+            Ok(json!({ "success": true, "job_id": id }))
+        }
+        "stop_camera_watch" => {
+            if !state.genai.monitor.stop() {
+                return Err("No active watch job to cancel".to_string());
+            }
+            Ok(json!({ "success": true }))
         }
         other => Err(format!("Unknown tool '{other}'")),
     }
@@ -442,8 +461,10 @@ async fn chat_completion(
     }
 }
 
+const MAX_WATCH_MINUTES: u32 = 1440;
+const NO_CHAT_PROVIDER: &str = "No GenAI provider is assigned the chat role";
+
 #[derive(Deserialize)]
-#[allow(dead_code)]
 struct VlmMonitorBody {
     camera: String,
     condition: String,
@@ -474,7 +495,34 @@ async fn start_vlm_monitor(
     if let Err(resp) = require_camera_access(&headers, &cfg, &body.camera) {
         return resp;
     }
-    unavailable("The camera watch monitor")
+    if state.genai.client_for_role("chat").is_none() {
+        return json_error(StatusCode::BAD_REQUEST, NO_CHAT_PROVIDER);
+    }
+    let username = get_current_user(&headers).map_or(String::new(), |(name, _)| name);
+    match start_watch(&state, body, username) {
+        Ok(id) => (
+            StatusCode::CREATED,
+            Json(json!({ "success": true, "job_id": id })),
+        )
+            .into_response(),
+        Err(e) => json_error(StatusCode::CONFLICT, e),
+    }
+}
+
+fn start_watch(state: &ApiState, body: VlmMonitorBody, username: String) -> Result<String, String> {
+    let job = WatchJob {
+        camera: body.camera,
+        condition: body.condition,
+        max_duration_minutes: body.max_duration_minutes.clamp(1, MAX_WATCH_MINUTES),
+        labels: body.labels,
+        zones: body.zones,
+        username,
+        ..WatchJob::default()
+    };
+    let started = state.genai.monitor.start(state, job);
+    started.map_err(|id| {
+        format!("A watch job is already running (id={id}). Cancel it before starting a new one.")
+    })
 }
 
 async fn get_vlm_monitor(State(state): State<ApiState>, headers: HeaderMap) -> Response {
@@ -482,15 +530,15 @@ async fn get_vlm_monitor(State(state): State<ApiState>, headers: HeaderMap) -> R
     if let Err(resp) = require_role(&headers, &cfg, &["admin"]) {
         return resp;
     }
-    match state.genai.get_vlm_job() {
-        Some(job) if job.status == "running" => {
+    match state.genai.monitor.job() {
+        Some(job) => {
             let mut v = serde_json::to_value(job).unwrap_or_else(|_| json!({}));
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("active".to_string(), json!(true));
             }
             Json(v).into_response()
         }
-        _ => Json(json!({ "active": false })).into_response(),
+        None => Json(json!({ "active": false })).into_response(),
     }
 }
 
@@ -499,10 +547,9 @@ async fn stop_vlm_monitor(State(state): State<ApiState>, headers: HeaderMap) -> 
     if let Err(resp) = require_role(&headers, &cfg, &["admin"]) {
         return resp;
     }
-    if state.genai.get_vlm_job().is_none() {
+    if !state.genai.monitor.stop() {
         return json_error(StatusCode::NOT_FOUND, "No active VLM watch job");
     }
-    state.genai.set_vlm_job(None);
     Json(json!({ "success": true })).into_response()
 }
 

@@ -1816,7 +1816,7 @@ fn transcribe_event_audio(
     patch_wav_sizes(&mut wav);
 
     let transcript = if cfg.use_genai {
-        ipc.send_comms(
+        ipc.send_genai(
             "genai_transcribe",
             json!({"audio_b64": BASE64.encode(&wav), "language": cfg.language}),
         )

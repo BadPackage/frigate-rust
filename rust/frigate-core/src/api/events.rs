@@ -16,7 +16,7 @@ use super::auth::{
     get_allowed_cameras_for_filter, random_hex, require_authenticated, require_camera_access,
     require_role,
 };
-use super::state::{ApiState, json_error, json_ok, now_ts, unavailable};
+use super::state::{ApiState, json_error, json_ok, now_ts};
 
 pub fn router() -> Router<ApiState> {
     Router::new()
@@ -1567,8 +1567,14 @@ async fn set_description(
 
 #[derive(Deserialize)]
 struct RegenerateQuery {
+    #[serde(default = "default_thumbnails")]
+    source: String,
     #[serde(default)]
     force: bool,
+}
+
+fn default_thumbnails() -> String {
+    "thumbnails".to_string()
 }
 
 async fn regenerate_description(
@@ -1619,7 +1625,15 @@ async fn regenerate_description(
         );
     }
 
-    unavailable("Generating object descriptions")
+    if state.genai.client_for_role("descriptions").is_none() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "No GenAI provider is assigned the descriptions role",
+        );
+    }
+    let message = format!("Event {event_id} description regeneration requested");
+    crate::genai::descriptions::regenerate_event(state, event_id, q.source);
+    json_ok(message)
 }
 
 async fn generate_description(

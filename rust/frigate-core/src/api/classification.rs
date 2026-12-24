@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -16,7 +16,11 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::auth::{random_hex, require_full_camera_access, require_role};
+use crate::config::CoreConfig;
+use crate::db::CoreDb;
+use crate::examples;
+
+use super::auth::{require_full_camera_access, require_role};
 use super::state::{ApiState, json_error, json_ok, unavailable};
 
 pub fn router() -> Router<ApiState> {
@@ -1036,7 +1040,6 @@ async fn delete_classification_train(
 #[derive(Deserialize)]
 struct GenerateStateExamplesBody {
     model_name: String,
-    #[allow(dead_code)]
     cameras: BTreeMap<String, [f64; 4]>,
 }
 
@@ -1052,7 +1055,12 @@ async fn generate_state_examples(
     if !is_safe_segment(&body.model_name) {
         return json_error(StatusCode::BAD_REQUEST, "Invalid model name");
     }
-    unavailable("Generating state classification examples")
+    let mut crops = body.cameras;
+    crops.retain(|name, _| cfg.cameras.contains_key(name));
+    collect_examples(state, move |cfg, db| {
+        examples::from_recordings(cfg, db, &body.model_name, &crops)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -1073,42 +1081,34 @@ async fn generate_object_examples(
     if !is_safe_segment(&body.model_name) || body.label.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "Invalid model name or label");
     }
+    collect_examples(state, move |cfg, db| {
+        examples::from_objects(cfg, db, &body.model_name, &body.label)
+    })
+    .await
+}
+
+async fn collect_examples(
+    state: ApiState,
+    collect: impl FnOnce(&CoreConfig, &CoreDb) -> Result<usize, String> + Send + 'static,
+) -> Response {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let db = match state.db() {
         Ok(d) => d,
         Err(r) => return r,
     };
-    let train_dir = cfg.clips_dir.join(&body.model_name).join("train");
-    let _ = std::fs::create_dir_all(&train_dir);
-
-    let thumbs: Vec<PathBuf> = db
-        .query(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT camera, id FROM event WHERE label = ?1 ORDER BY start_time DESC LIMIT 50",
-            )?;
-            let rows = stmt.query_map(params![body.label], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
-            Ok(rows
-                .flatten()
-                .map(|(cam, id)| cfg.thumb_dir.join(cam).join(format!("{id}.webp")))
-                .filter(|p| p.exists())
-                .collect())
-        })
-        .unwrap_or_default();
-
-    for src in thumbs {
-        if let Ok(bytes) = std::fs::read(&src)
-            && let Ok(img) = image::load_from_memory(&bytes)
-        {
-            let dst = train_dir.join(format!("{}.png", random_hex(6)));
-            let mut buf = Cursor::new(Vec::new());
-            if img.write_to(&mut buf, ImageFormat::Png).is_ok() {
-                let _ = std::fs::write(dst, buf.into_inner());
-            }
+    let _turn = TURN.lock().await;
+    let cfg = state.cfg();
+    let result = tokio::task::spawn_blocking(move || collect(&cfg, &db)).await;
+    match result.map_err(|e| e.to_string()).flatten() {
+        Ok(_) => json_ok("Example generation completed"),
+        Err(e) => {
+            crate::error!("Failed to generate examples: {e}");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to generate examples",
+            )
         }
     }
-
-    json_ok("Object classification examples generated.")
 }
 
 async fn delete_classification_model(

@@ -17,11 +17,46 @@ pub const DEFAULT_COMMS: &str = "ipc:///tmp/cache/comms";
 pub const DEFAULT_EMBEDDINGS: &str = "ipc:///tmp/cache/embeddings";
 
 pub struct MaintainerIpc {
-    _ctx: zmq::Context,
+    ctx: zmq::Context,
+    comms_ep: String,
     proxy_sub: Mutex<zmq::Socket>,
     proxy_pub: Mutex<zmq::Socket>,
     comms_req: Mutex<zmq::Socket>,
     embeddings_rep: Mutex<zmq::Socket>,
+}
+
+/// Longer than core gives a provider.
+const GENAI_TIMEOUT_MS: i32 = 200_000;
+
+fn comms_socket(
+    ctx: &zmq::Context,
+    endpoint: &str,
+    timeout_ms: i32,
+) -> Result<zmq::Socket, String> {
+    let sock = ctx
+        .socket(zmq::REQ)
+        .map_err(|e| format!("zmq REQ socket: {e}"))?;
+    // or a missed reply would make every later send fail
+    let _ = sock.set_req_relaxed(true);
+    let _ = sock.set_req_correlate(true);
+    let _ = sock.set_rcvtimeo(timeout_ms);
+    let _ = sock.set_sndtimeo(5_000);
+    let _ = sock.set_linger(0);
+    sock.connect(endpoint)
+        .map_err(|e| format!("zmq connect {endpoint}: {e}"))?;
+    Ok(sock)
+}
+
+fn request(sock: &zmq::Socket, topic: &str, payload: Value) -> Result<Value, String> {
+    let req = serde_json::to_string(&json!([topic, payload]))
+        .map_err(|e| format!("serialize comms request: {e}"))?;
+    sock.send(&req, 0)
+        .map_err(|e| format!("comms send {topic}: {e}"))?;
+    let reply = sock
+        .recv_string(0)
+        .map_err(|e| format!("comms recv {topic}: {e}"))?
+        .map_err(|_| "comms reply not utf-8".to_string())?;
+    serde_json::from_str::<Value>(&reply).map_err(|e| format!("comms reply json: {e}"))
 }
 
 impl MaintainerIpc {
@@ -57,15 +92,7 @@ impl MaintainerIpc {
             .connect(proxy_pub_ep)
             .map_err(|e| format!("zmq connect {proxy_pub_ep}: {e}"))?;
 
-        let comms_req = ctx
-            .socket(zmq::REQ)
-            .map_err(|e| format!("zmq REQ socket: {e}"))?;
-        let _ = comms_req.set_rcvtimeo(10_000);
-        let _ = comms_req.set_sndtimeo(5_000);
-        let _ = comms_req.set_linger(0);
-        comms_req
-            .connect(comms_ep)
-            .map_err(|e| format!("zmq connect {comms_ep}: {e}"))?;
+        let comms_req = comms_socket(&ctx, comms_ep, 10_000)?;
 
         let embeddings_rep = ctx
             .socket(zmq::REP)
@@ -76,7 +103,8 @@ impl MaintainerIpc {
             .map_err(|e| format!("zmq bind {embeddings_ep}: {e}"))?;
 
         Ok(Self {
-            _ctx: ctx,
+            ctx,
+            comms_ep: comms_ep.to_string(),
             proxy_sub: Mutex::new(proxy_sub),
             proxy_pub: Mutex::new(proxy_pub),
             comms_req: Mutex::new(comms_req),
@@ -117,16 +145,15 @@ impl MaintainerIpc {
 
     /// Send a synchronous `[topic, payload]` JSON request to the control plane.
     pub fn send_comms(&self, topic: &str, payload: Value) -> Result<Value, String> {
-        let req = serde_json::to_string(&json!([topic, payload]))
-            .map_err(|e| format!("serialize comms request: {e}"))?;
         let sock = self.comms_req.lock().unwrap_or_else(|e| e.into_inner());
-        sock.send(&req, 0)
-            .map_err(|e| format!("comms send {topic}: {e}"))?;
-        let reply = sock
-            .recv_string(0)
-            .map_err(|e| format!("comms recv {topic}: {e}"))?
-            .map_err(|_| "comms reply not utf-8".to_string())?;
-        serde_json::from_str::<Value>(&reply).map_err(|e| format!("comms reply json: {e}"))
+        request(&sock, topic, payload)
+    }
+
+    /// Like [`Self::send_comms`] for requests that wait on a GenAI provider,
+    /// without holding up the others.
+    pub fn send_genai(&self, topic: &str, payload: Value) -> Result<Value, String> {
+        let sock = comms_socket(&self.ctx, &self.comms_ep, GENAI_TIMEOUT_MS)?;
+        request(&sock, topic, payload)
     }
 
     /// Non-blocking check for one `EmbeddingsResponder` request; calls `handler(topic, data)`

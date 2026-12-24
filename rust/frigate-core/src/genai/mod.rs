@@ -1,5 +1,9 @@
+mod annotations;
+pub mod descriptions;
 pub mod gemini;
+pub mod monitor;
 pub mod openai;
+mod prompts;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -51,6 +55,38 @@ pub struct ChatResult {
     pub finish_reason: String,
 }
 
+pub enum EmbedInput {
+    Text(String),
+    Jpeg(Vec<u8>),
+}
+
+/// Semantic search stores vectors of this length.
+const EMBEDDING_LENGTH: usize = 768;
+
+fn embedding(vector: &Value) -> Option<Vec<f32>> {
+    fn flatten(value: &Value, out: &mut Vec<f32>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|v| flatten(v, out)),
+            other => out.extend(other.as_f64().map(|v| v as f32)),
+        }
+    }
+    let mut out = Vec::new();
+    flatten(vector, &mut out);
+    if out.is_empty() {
+        return None;
+    }
+    out.resize(EMBEDDING_LENGTH, 0.0);
+    Some(out)
+}
+
+fn transcription_prompt(language: Option<&str>) -> String {
+    let mut prompt = "Transcribe the speech in this audio verbatim. Respond with the transcript only, and with nothing at all if there is no speech.".to_string();
+    if let Some(language) = language {
+        prompt.push_str(&format!(" The speech is in language '{language}'."));
+    }
+    prompt
+}
+
 #[derive(Debug, Clone)]
 pub enum ProviderClient {
     OpenAi(OpenAiClient),
@@ -100,11 +136,57 @@ impl ProviderClient {
         &self,
         prompt: &str,
         images_jpeg: &[Vec<u8>],
+        captions: &[String],
         response_schema: Option<&Value>,
     ) -> Result<String, String> {
         match self {
-            Self::OpenAi(c) => c.send_vision(prompt, images_jpeg, response_schema),
-            Self::Gemini(c) => c.send_vision(prompt, images_jpeg, response_schema),
+            Self::OpenAi(c) => c.send_vision(prompt, images_jpeg, captions, response_schema),
+            Self::Gemini(c) => c.send_vision(prompt, images_jpeg, captions, response_schema),
+        }
+    }
+
+    /// How many tokens an image of this size costs. Local servers and Gemini are
+    /// asked once per size, as models differ widely.
+    pub fn image_tokens(&self, width: u32, height: u32) -> f64 {
+        static KNOWN: Mutex<BTreeMap<String, f64>> = Mutex::new(BTreeMap::new());
+        let model = match self {
+            Self::OpenAi(c) => format!("{} {}", c.base_url, c.model),
+            Self::Gemini(c) => c.model.clone(),
+        };
+        let key = format!("{model} {width}x{height}");
+        if let Some(tokens) = KNOWN.lock().unwrap().get(&key) {
+            return *tokens;
+        }
+        let count = |image: Option<&[u8]>| match self {
+            Self::OpenAi(c) => c.count_tokens(image),
+            Self::Gemini(c) => c.count_tokens(image),
+        };
+        let gray = image::RgbImage::from_pixel(width, height, image::Rgb([128; 3]));
+        let measured = crate::images::jpeg(&gray.into(), 60).and_then(|jpeg| {
+            let without = count(None)?;
+            Some(count(Some(&jpeg))?.saturating_sub(without).max(1) as f64)
+        });
+        match measured {
+            Some(tokens) => {
+                KNOWN.lock().unwrap().insert(key, tokens);
+                tokens
+            }
+            None => f64::from(width * height) / 1250.0,
+        }
+    }
+
+    pub fn embed(&self, inputs: &[EmbedInput]) -> Result<Vec<Vec<f32>>, String> {
+        match self {
+            Self::OpenAi(c) => c.embed(inputs),
+            Self::Gemini(c) => c.embed(inputs),
+        }
+    }
+
+    pub fn transcribe(&self, wav: &[u8], language: Option<&str>) -> Result<String, String> {
+        let language = language.filter(|l| !l.is_empty() && *l != "auto");
+        match self {
+            Self::OpenAi(c) => c.transcribe(wav, language),
+            Self::Gemini(c) => c.transcribe(wav, language),
         }
     }
 
@@ -121,38 +203,18 @@ impl ProviderClient {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct VlmWatchJob {
-    pub id: String,
-    pub job_type: String,
-    pub status: String,
-    pub start_time: f64,
-    pub end_time: Option<f64>,
-    pub error_message: Option<String>,
-    pub results: Option<Value>,
-    pub camera: String,
-    pub condition: String,
-    pub max_duration_minutes: u32,
-    pub labels: Vec<String>,
-    pub zones: Vec<String>,
-    pub last_reasoning: Option<String>,
-    pub notification_message: Option<String>,
-    pub iteration_count: u32,
-    pub username: String,
-}
-
 /// Manages configured GenAI provider clients across roles (`chat`, `descriptions`,
 /// `embeddings`, `transcribe`) and the active VLM monitor job.
 pub struct GenAiManager {
     providers: RwLock<BTreeMap<String, GenAiProviderConfig>>,
-    vlm_job: Mutex<Option<VlmWatchJob>>,
+    pub monitor: monitor::Monitor,
 }
 
 impl GenAiManager {
     pub fn new(providers: BTreeMap<String, GenAiProviderConfig>) -> Arc<Self> {
         Arc::new(Self {
             providers: RwLock::new(providers),
-            vlm_job: Mutex::new(None),
+            monitor: Default::default(),
         })
     }
 
@@ -167,6 +229,13 @@ impl GenAiManager {
             .read()
             .ok()
             .and_then(|g| g.get(name).and_then(|p| p.api_key.clone()))
+    }
+
+    pub fn has_role(&self, role: &str) -> bool {
+        let providers = self.providers.read().unwrap();
+        providers
+            .values()
+            .any(|p| p.roles.iter().any(|r| r == role))
     }
 
     pub fn client_for_role(
@@ -217,16 +286,6 @@ impl GenAiManager {
     pub fn probe(&self, cfg: &GenAiProviderConfig) -> Result<Vec<String>, String> {
         let client = ProviderClient::from_config(cfg, Duration::from_secs(10))?;
         client.list_models()
-    }
-
-    pub fn get_vlm_job(&self) -> Option<VlmWatchJob> {
-        self.vlm_job.lock().ok().and_then(|g| g.clone())
-    }
-
-    pub fn set_vlm_job(&self, job: Option<VlmWatchJob>) {
-        if let Ok(mut g) = self.vlm_job.lock() {
-            *g = job;
-        }
     }
 }
 
@@ -298,6 +357,34 @@ pub fn default_chat_tool_definitions() -> Vec<Value> {
                     },
                     "required": ["camera", "feature", "state"]
                 }
+            }
+        }),
+        json!({
+            "type": "function",
+            "access": "write",
+            "function": {
+                "name": "start_camera_watch",
+                "description": "Start a continuous watch job that monitors a camera and notifies the user when a condition is met, e.g. 'tell me when guests arrive'. Only one watch job can run at a time. Returns a job ID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "camera": { "type": "string", "description": "Camera ID to monitor." },
+                        "condition": { "type": "string", "description": "Natural-language description of the condition to watch for." },
+                        "max_duration_minutes": { "type": "integer", "description": "Maximum time to watch before giving up (minutes, default 60)." },
+                        "labels": { "type": "array", "items": { "type": "string" }, "description": "Object labels that should trigger a check. If omitted, any detection does." },
+                        "zones": { "type": "array", "items": { "type": "string" }, "description": "Zone names to filter by." }
+                    },
+                    "required": ["camera", "condition"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "access": "write",
+            "function": {
+                "name": "stop_camera_watch",
+                "description": "Cancel the currently running watch job.",
+                "parameters": { "type": "object", "properties": {}, "required": [] }
             }
         }),
     ]

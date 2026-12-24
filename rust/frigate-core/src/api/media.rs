@@ -1241,10 +1241,18 @@ fn annotated_frame(camera: &str, q: &LatestFrameQuery) -> Option<DynamicImage> {
     if options.iter().all(|(_, on)| *on == 0) {
         return None;
     }
-    let options: serde_json::Map<String, Value> = options
+    let options = options
         .into_iter()
         .map(|(name, on)| (name.to_string(), json!(on != 0)))
         .collect();
+    current_frame(camera, options)
+}
+
+/// What the camera sees now, or nothing if its frames are old.
+pub(crate) fn current_frame(
+    camera: &str,
+    options: serde_json::Map<String, Value>,
+) -> Option<DynamicImage> {
     let (mut bgr, reply) = live_event_image(&json!({
         "op": "state_current_frame",
         "camera": camera,
@@ -1546,30 +1554,12 @@ async fn recording_snapshot_inner(
     let ffmpeg_path = cfg.ffmpeg_path.clone();
 
     let res = tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new(&ffmpeg_path);
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            &format!("{offset:.3}"),
-            "-i",
-            &path,
-            "-frames:v",
-            "1",
-        ]);
-        if let Some(h) = height.filter(|h| *h > 0) {
-            cmd.args(["-vf", &format!("scale=-1:min({h}\\,ih)")]);
-        }
-        cmd.args(["-c:v", codec.0, "-f", "image2pipe", "pipe:1"]);
-        cmd.output()
+        crate::images::video_frame(ffmpeg_path, &path, offset, height, codec.0)
     })
     .await;
 
     match res {
-        Ok(Ok(out)) if out.status.success() && !out.stdout.is_empty() => {
-            image_response(out.stdout, codec.1, "no-store")
-        }
+        Ok(Some(image)) => image_response(image, codec.1, "no-store"),
         _ => json_error(
             StatusCode::NOT_FOUND,
             "Unable to extract snapshot from recording",

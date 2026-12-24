@@ -260,9 +260,11 @@ impl PtzTrackerMath {
                     region: obj.region,
                 });
                 self.calculate_tracked_object_metrics(cfg, obj);
-                if let Some(mv) = self.compute_move_ptz(cfg, ptz, obj) {
-                    return vec![PtzAction::Move(mv)];
-                }
+                let mut actions = vec![PtzAction::Active {
+                    object_id: obj.id.clone(),
+                }];
+                actions.extend(self.compute_move_ptz(cfg, ptz, obj).map(PtzAction::Move));
+                return actions;
             }
         }
 

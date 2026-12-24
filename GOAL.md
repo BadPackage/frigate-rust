@@ -23,11 +23,9 @@ Completed milestones:
 - **Step 2 (code polish)**: Audited all 5 Rust crates (`frigate-config`, `frigate-core`, `frigate-detector`, `frigate-stream`, `frigate-whisper`) for security and dead code, hardened subprocess input validation, removed hybrid Python bridge scaffolding, and rewrote `AGENTS.md` (and symlinked `CLAUDE.md`) for the pure-Rust workspace.
 - **Step 2 (review fixes)**: Fixed two code reviews' findings plus cross-service wiring: stream and detector startup payloads now parse in their own crates (tested), detection bus proxy, `core_comms` handles `[topic, payload]` requests, audio activity events, event metadata on the bus, `/config` shaped like Python's `model_dump`, global-to-camera config inheritance, Python defaults (auth on, detect off), classification training, recording retention and safe mode on parse errors. Dependencies upgraded (tokenizers 1.0, schemars 1.2, rusqlite 0.44, serde-saphyr 3, walkdir 3).
 
-Not ported yet (endpoints return 501 or a no-op instead of fake success):
-- GenAI description generation (review descriptions and summaries, object descriptions, GenAI embeddings and transcription)
-- PTZ autotracking actions from `frigate-detector` (received, not executed)
-- LPR `reprocess_plate` in `frigate-detector` (still a stub)
-- Debug replay, the chat camera watch monitor and generated examples for state classification
+Ported on 2026-12-24: GenAI object and review descriptions, review summaries, GenAI embeddings and transcription, the chat camera watch monitor, PTZ autotracking, debug replay, generated examples for state classification, and bird classification. Tested with fake providers, a simulated ONVIF camera and synthetic video, not yet with a real model, PTZ camera or bird.
+
+Not ported (returns 501): LPR `reprocess_plate`. Upstream's handler returns before doing anything, so there is nothing to port.
 
 Baseline for measuring (2026-12-13, 1 camera, before the fold-in, 10 min, `testing-scripts/footprint_baseline.py` run in the container): 26 processes, 42% CPU (main Python 10.6%, session 18.6%, detector 8.1%, embeddings 3.3%), 99 `ffprobe` + 50 `ffmpeg` spawns, API p50/p95 `/review` 7.9/9.3 ms, `/events` 7.7/10.1 ms, `/stats` 2.0/2.6 ms, `/config` 2.6/3.3 ms; anonymous RSS 4352 MB (detector 3074, main Python 418, recording 206, session 151, review 110, second `python3 -m frigate` 102, output 93, embeddings 82, ffmpeg 24, serve 26).
 
@@ -38,7 +36,6 @@ Two reviews compared streaming and the detector with the old Python. Fixed: reco
 Still open:
 
 - License plates aren't read from recordings after an event
-- Bird classification can't be enabled
 - RF-DETR scores use softmax instead of sigmoid
 - Models with FP16 inputs or outputs don't load (FP16 weights with float32 inputs and outputs do)
 - B-frame timing over RTSP and WebRTC

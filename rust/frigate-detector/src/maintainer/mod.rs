@@ -53,7 +53,7 @@ impl EmbeddingsHost for IpcEmbeddingsHost {
         embedding_type: &str,
         inputs: Vec<String>,
     ) -> Result<Vec<Vec<f32>>, String> {
-        let reply = self.ipc.send_comms(
+        let reply = self.ipc.send_genai(
             "genai_embed",
             json!({"embedding_type": embedding_type, "inputs": inputs}),
         )?;

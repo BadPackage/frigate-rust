@@ -14,6 +14,7 @@ use crate::config::{
     CoreConfig, PushSubscription, PushSubscriptionKeys, UserPushInfo, edit_config,
 };
 use crate::db::CoreDb;
+use crate::debug_replay::DebugReplay;
 use crate::dispatcher::CoreDispatcher;
 use crate::genai::GenAiManager;
 use crate::onvif::OnvifController;
@@ -38,17 +39,6 @@ pub struct MediaSyncJob {
     pub end_time: Option<f64>,
     pub results: Option<Value>,
     pub error_message: Option<String>,
-}
-
-/// Active debug replay session state.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DebugReplaySession {
-    pub job_id: String,
-    pub replay_camera: String,
-    pub source_camera: String,
-    pub start_time: f64,
-    pub end_time: f64,
-    pub live_ready: bool,
 }
 
 /// ZMQ REQ client talking to `frigate-detector`'s embeddings responder
@@ -114,12 +104,13 @@ pub struct ApiState {
     pub notices: Arc<NoticeRegistry>,
     pub genai: Arc<GenAiManager>,
     pub onvif: Arc<OnvifController>,
+    pub autotracker: Arc<crate::autotrack::AutoTracker>,
     pub embeddings: EmbeddingsZmqClient,
     pub exports: Arc<ExportJobManager>,
     pub motion_search: Arc<MotionSearchManager>,
     pub media_sync_jobs: Arc<Mutex<HashMap<String, MediaSyncJob>>>,
     pub current_media_sync_id: Arc<Mutex<Option<String>>>,
-    pub debug_replay: Arc<Mutex<Option<DebugReplaySession>>>,
+    pub debug_replay: Arc<DebugReplay>,
     pub supervision: Arc<RwLock<Option<Arc<SupervisionManager>>>>,
     pub enforce_default_admin: bool,
 }
@@ -168,12 +159,13 @@ impl ApiState {
             notices,
             genai,
             onvif,
+            autotracker: Default::default(),
             embeddings: EmbeddingsZmqClient::new(endpoint),
             exports,
             motion_search,
             media_sync_jobs: Arc::new(Mutex::new(HashMap::new())),
             current_media_sync_id: Arc::new(Mutex::new(None)),
-            debug_replay: Arc::new(Mutex::new(None)),
+            debug_replay: Default::default(),
             supervision: Arc::new(RwLock::new(None)),
             enforce_default_admin: true,
         }
@@ -370,6 +362,31 @@ impl ApiState {
         }
     }
 
+    /// Store what a camera calibration measured, in the config file and in memory.
+    pub fn save_movement_weights(&self, camera: &str, weights: Vec<String>) -> Result<(), String> {
+        let mut base = self.base_config();
+        let Ok(mut full) = self.full_config.write() else {
+            return Err("config lock poisoned".to_string());
+        };
+        for config in [&mut base, &mut *full] {
+            if let Some(cam) = config.cameras.get_mut(camera) {
+                cam.onvif.autotracking.movement_weights = weights.clone();
+            }
+        }
+        drop(full);
+        if let Ok(mut pm) = self.profile_manager.lock() {
+            pm.snapshot_base(&base);
+        }
+        let key = frigate_config::yaml_edit::escape_key_segment(camera);
+        let update = (
+            format!("cameras.{key}.onvif.autotracking.movement_weights"),
+            Value::String(weights.join(", ")),
+        );
+        let file = frigate_config::types::find_config_file(&self.cfg().config_dir);
+        frigate_config::yaml_edit::update_config_file(&file, &[], &BTreeMap::from([update]))
+            .map(|_| ())
+    }
+
     /// Switch to a profile, or to none. Live toggles belong to the settings
     /// below them, so they are dropped.
     pub fn activate_profile(&self, name: Option<&str>) -> Result<Option<String>, String> {
@@ -395,6 +412,7 @@ impl ApiState {
             pm.snapshot_base(&base);
             pm.restore_persisted(&mut new_cfg);
         }
+        self.debug_replay.add_camera(&mut new_cfg);
         let mut new_core = core_config_from_frigate(&new_cfg, &config_dir);
         if new_cfg.active_profile.is_some() {
             crate::supervision::copy_config_flags(

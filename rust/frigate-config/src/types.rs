@@ -1048,20 +1048,58 @@ impl Default for MotionConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ObjectGenAiConfig {
     /// Enable GenAI object descriptions.
     #[serde(default)]
     pub enabled: bool,
-    /// Custom prompt for object descriptions.
+    /// Use object snapshots instead of thumbnails.
     #[serde(default)]
-    pub prompt: Option<String>,
+    pub use_snapshot: bool,
+    /// Prompt template for object descriptions.
+    #[serde(default = "default_object_prompt")]
+    pub prompt: String,
+    /// Prompts for specific labels.
+    #[serde(default)]
+    pub object_prompts: BTreeMap<String, String>,
     /// Object labels eligible for GenAI descriptions.
     #[serde(default, deserialize_with = "string_or_list")]
     pub objects: Vec<String>,
+    /// Zones an object must have entered to be described.
+    #[serde(default, deserialize_with = "string_or_list")]
+    pub required_zones: Vec<String>,
+    /// Save the images sent to the provider.
+    #[serde(default)]
+    pub debug_save_thumbnails: bool,
+    /// When descriptions are requested.
+    #[serde(default)]
+    pub send_triggers: GenAiSendTriggers,
     /// Extra fields preserved.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GenAiSendTriggers {
+    /// Describe an object once it is gone.
+    #[serde(default = "default_true")]
+    pub tracked_object_end: bool,
+    /// Also describe an object after this many significant updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_significant_updates: Option<usize>,
+}
+
+impl Default for GenAiSendTriggers {
+    fn default() -> Self {
+        Self {
+            tracked_object_end: true,
+            after_significant_updates: None,
+        }
+    }
+}
+
+fn default_object_prompt() -> String {
+    "Analyze the sequence of images containing the {label}. Focus on the likely intent or behavior of the {label} based on its actions and movement, rather than describing its appearance or the surroundings. Consider what the {label} is doing, why, and what it might do next.".to_string()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -1153,9 +1191,80 @@ pub struct ReviewGenAiConfig {
     /// Generate descriptions for detections.
     #[serde(default)]
     pub detections: bool,
+    /// Where images come from ("preview", "recordings").
+    #[serde(default = "default_image_source")]
+    pub image_source: String,
+    /// Concerns to look for on this camera.
+    #[serde(default)]
+    pub additional_concerns: Vec<String>,
+    /// Save the images and prompts sent to the provider.
+    #[serde(default)]
+    pub debug_save_thumbnails: bool,
+    /// Language of the generated texts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_language: Option<String>,
+    /// How frames are sent ("frames", "annotated_frames").
+    #[serde(default = "default_frame_mode")]
+    pub frame_mode: String,
+    /// Writing style ("default", "natural", "concise", "detailed").
+    #[serde(default = "default_response_style")]
+    pub response_style: String,
+    /// What is and is not suspicious activity.
+    #[serde(default = "default_activity_context")]
+    pub activity_context_prompt: String,
     /// Extra fields preserved.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+fn default_image_source() -> String {
+    "preview".to_string()
+}
+
+fn default_frame_mode() -> String {
+    "frames".to_string()
+}
+
+fn default_response_style() -> String {
+    "default".to_string()
+}
+
+fn default_activity_context() -> String {
+    r#"### Normal Activity Indicators (Level 0)
+- Known/verified people in any zone at any time
+- People with pets in residential areas
+- Routine residential vehicle access during daytime/evening (6 AM - 10 PM): entering, exiting, loading/unloading items (normal commute and travel patterns)
+- Deliveries or services during daytime/evening (6 AM - 10 PM): carrying packages to doors/porches, placing items, leaving
+- Services/maintenance workers with visible tools, uniforms, or service vehicles during daytime
+- Activity confined to public areas only (sidewalks, streets) without entering property at any time
+
+### Suspicious Activity Indicators (Level 1)
+- **Checking or probing vehicle/building access**: trying handles without entering, peering through windows, examining multiple vehicles, or possessing break-in tools (Level 1)
+- **Unidentified person in private areas (driveways, near vehicles/buildings) during late night/early morning (11 PM - 5 AM)**: ALWAYS Level 1 regardless of activity or duration
+- Taking items that don't belong to them (packages, objects from porches/driveways)
+- Climbing or jumping fences/barriers to access property
+- Attempting to conceal actions or items from view
+- Prolonged loitering: remaining in same area without visible purpose throughout most of the sequence
+
+### Critical Threat Indicators (Level 2)
+- Holding break-in tools (crowbars, pry bars, bolt cutters)
+- Weapons visible (guns, knives, bats used aggressively)
+- Forced entry in progress
+- Physical aggression or violence
+- Active property damage or theft in progress
+
+### Assessment Guidance
+Evaluate in this order:
+
+1. **If person is verified/known** → Level 0 regardless of time or activity
+2. **If person is unidentified:**
+   - Check time: If late night/early morning (11 PM - 5 AM) AND in private areas (driveways, near vehicles/buildings) → Level 1
+   - Check actions: If probing access (trying handles without entering, checking multiple vehicles), taking items, climbing → Level 1
+   - Otherwise, if daytime/evening (6 AM - 10 PM) with clear legitimate purpose (delivery, service, routine vehicle access) → Level 0
+3. **Escalate to Level 2 if:** Weapons, break-in tools, forced entry in progress, violence, or active property damage visible (escalates from Level 0 or 1)
+
+The mere presence of an unidentified person in private areas during late night hours is inherently suspicious and warrants human review, regardless of what activity they appear to be doing or how brief the sequence is."#
+    .to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1317,9 +1426,61 @@ pub struct AutotrackingConfig {
     /// Zooming mode ("disabled", "absolute", "relative").
     #[serde(default)]
     pub zooming: Option<String>,
+    /// How far to zoom in on tracked objects (0.1-0.75).
+    #[serde(default = "default_zoom_factor")]
+    #[schemars(range(min = 0.1, max = 0.75))]
+    pub zoom_factor: f64,
+    /// Seconds without a tracked object before returning to the preset.
+    #[serde(default = "default_autotracking_timeout")]
+    pub timeout: u64,
+    /// Values written by the camera calibration.
+    #[serde(default, deserialize_with = "movement_weights")]
+    pub movement_weights: Vec<String>,
     /// Extra fields preserved.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl AutotrackingConfig {
+    pub fn weights(&self) -> Vec<f64> {
+        self.movement_weights
+            .iter()
+            .filter_map(|w| w.parse().ok())
+            .collect()
+    }
+}
+
+fn default_zoom_factor() -> f64 {
+    0.3
+}
+
+fn default_autotracking_timeout() -> u64 {
+    10
+}
+
+fn movement_weights<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let items = match Value::deserialize(d)? {
+        Value::Null => Vec::new(),
+        Value::String(text) => text.split(',').map(|s| s.trim().to_string()).collect(),
+        Value::Array(list) => list
+            .iter()
+            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+            .collect(),
+        _ => {
+            return Err(serde::de::Error::custom(
+                "invalid type for movement_weights",
+            ));
+        }
+    };
+    let valid = items
+        .iter()
+        .all(|w| w.parse::<f64>().is_ok_and(f64::is_finite));
+    if !valid || !matches!(items.len(), 0 | 6) {
+        return Err(serde::de::Error::custom(
+            "movement_weights must have exactly 6 floats, remove this line from your config and run autotracking calibration",
+        ));
+    }
+    Ok(items)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1474,9 +1635,36 @@ pub struct LprConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ClassificationConfig {
+    /// Bird classification settings.
+    #[serde(default)]
+    pub bird: BirdClassificationConfig,
     /// Custom classification model definitions.
     #[serde(default)]
     pub custom: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BirdClassificationConfig {
+    /// Enable or disable bird classification.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Minimum classification score required to accept a bird classification.
+    #[serde(default = "default_bird_threshold")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub threshold: f64,
+}
+
+fn default_bird_threshold() -> f64 {
+    0.9
+}
+
+impl Default for BirdClassificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold: default_bird_threshold(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -2196,6 +2384,12 @@ pub fn find_config_file(config_dir: &Path) -> PathBuf {
         }
     }
     config_dir.join("config.yml")
+}
+
+impl Default for ObjectGenAiConfig {
+    fn default() -> Self {
+        serde_json::from_value(serde_json::json!({})).expect("ObjectGenAiConfig field defaults")
+    }
 }
 
 impl Default for ReviewGenAiConfig {

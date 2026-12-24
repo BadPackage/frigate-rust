@@ -796,6 +796,15 @@ fn kept_pixels_rle(polygons: &[Vec<[f64; 2]>], width: usize, height: usize) -> V
 
 /// Load a model labelmap file (`idx label` per line, or one label per line)
 /// merged with explicit config overrides.
+/// Every label the configured models can detect.
+pub fn known_labels(cfg: &FrigateConfig) -> BTreeSet<String> {
+    let models = plan_detector_runners(cfg);
+    models
+        .iter()
+        .flat_map(|runner| load_merged_labelmap(&runner.model).into_values())
+        .collect()
+}
+
 fn load_merged_labelmap(model: &ResolvedModel) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let path = Path::new(&model.labelmap_path);
@@ -1019,20 +1028,7 @@ pub fn build_embeddings_config(
     let fr = &cfg.face_recognition;
     let lpr = &cfg.lpr;
 
-    let bird = cfg
-        .classification
-        .custom
-        .get("bird")
-        .or_else(|| cfg.extra.get("classification").and_then(|c| c.get("bird")));
-    let bird_enabled = bird
-        .and_then(|b| b.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let bird_threshold = bird
-        .and_then(|b| b.get("threshold"))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.9);
-
+    let bird = &cfg.classification.bird;
     let mut custom_classification = Map::new();
     for (name, v) in &cfg.classification.custom {
         if let Some(obj) = v.as_object() {
@@ -1166,10 +1162,10 @@ pub fn build_embeddings_config(
             "debug_save_plates": lpr.extra.get("debug_save_plates").and_then(Value::as_bool).unwrap_or(false),
         },
         "bird_classification": {
-            "enabled": bird_enabled,
-            "threshold": bird_threshold,
+            "enabled": bird.enabled,
+            "threshold": bird.threshold,
             "model_path": "/bird_model.onnx",
-            "labelmap_path": "/birdmap.txt",
+            "labelmap_path": "/bird_labelmap.txt",
         },
         "custom_classification": Value::Object(custom_classification),
         "audio_transcription": {
@@ -1389,17 +1385,8 @@ pub fn build_camera_setup_command(
 
     let autotracking = &cam.onvif.autotracking;
     let zooming = autotracking.zooming.as_deref().unwrap_or("disabled");
-    let zoom_factor = autotracking
-        .extra
-        .get("zoom_factor")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.3);
-    let movement_weights: Vec<f64> = autotracking
-        .extra
-        .get("movement_weights")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
-        .unwrap_or_default();
+    let zoom_factor = autotracking.zoom_factor;
+    let movement_weights = autotracking.weights();
 
     let pre_capture = cam
         .record
@@ -1591,7 +1578,9 @@ pub fn build_camera_setup_command(
         "enabled": cam.enabled,
         "region_grid": region_grid,
         "frame_socket": frame_socket,
-        "ptz_path": Value::Null,
+        "ptz_path": autotracking
+            .enabled
+            .then(|| crate::autotrack::metrics_path(cam_name)),
         "labelmap": labelmap,
         "refresh": refresh,
         "config": config_json,

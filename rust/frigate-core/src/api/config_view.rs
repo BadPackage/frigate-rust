@@ -190,6 +190,17 @@ mod tests {
     }
 
     #[test]
+    fn descriptions_default_to_what_the_ui_shows() {
+        let camera = frigate_config::types::CameraConfig::default();
+        let shown: Value = serde_json::from_str(include_str!("config_defaults.json")).unwrap();
+        for scope in ["camera", "global"] {
+            let (objects, review) = (&shown[scope]["objects"], &shown[scope]["review"]);
+            assert_eq!(json!(camera.objects.genai), objects["genai"], "{scope}");
+            assert_eq!(json!(camera.review.genai), review["genai"], "{scope}");
+        }
+    }
+
+    #[test]
     fn user_values_win_over_defaults() {
         let yaml = "camera_groups:\n  yard:\n    cameras: [front]\n    icon: LuCar\n    order: 1\ncameras:\n  front:\n    ui:\n      order: 3\n      dashboard: false\n    ffmpeg:\n      inputs:\n        - path: rtsp://x/y\n          roles: [detect]\n";
         let mut cfg = FrigateConfig::parse_yaml(yaml).unwrap();

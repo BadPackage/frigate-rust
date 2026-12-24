@@ -760,7 +760,11 @@ async fn genai_roles(State(state): State<ApiState>, headers: HeaderMap) -> Respo
     if let Err(resp) = require_role(&headers, &cfg, &["admin"]) {
         return resp;
     }
-    Json(state.genai.role_info()).into_response()
+    let genai = state.genai.clone();
+    let roles = tokio::task::spawn_blocking(move || genai.role_info())
+        .await
+        .unwrap_or_else(|_| json!({}));
+    Json(roles).into_response()
 }
 
 #[derive(Deserialize)]
