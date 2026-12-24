@@ -10,10 +10,12 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::genai::ChatToolCall;
+use crate::genai::chat::{system_prompt, tool_definitions};
 use crate::genai::monitor::WatchJob;
-use crate::genai::{ChatToolCall, default_chat_tool_definitions};
 
 use super::auth::{get_current_user, random_hex, require_camera_access, require_role};
+use super::chat_tools;
 use super::state::{ApiState, json_error};
 
 pub fn router() -> Router<ApiState> {
@@ -34,7 +36,8 @@ async fn get_chat_tools(State(state): State<ApiState>, headers: HeaderMap) -> Re
     if let Err(resp) = require_role(&headers, &cfg, &["admin"]) {
         return resp;
     }
-    Json(json!({ "tools": default_chat_tool_definitions() })).into_response()
+    let tools = state.full_config.read().map(|c| tool_definitions(&c));
+    Json(json!({ "tools": tools.unwrap_or_default() })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -42,156 +45,6 @@ struct ExecuteToolBody {
     tool_name: String,
     #[serde(default)]
     arguments: Value,
-}
-
-fn execute_tool_inner(state: &ApiState, tool_name: &str, args: &Value) -> Result<Value, String> {
-    match tool_name {
-        "search_objects" => {
-            let db = state
-                .bookkeeping
-                .db()
-                .ok_or_else(|| "Database unavailable".to_string())?;
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_i64)
-                .unwrap_or(20)
-                .clamp(1, 100);
-            let after = args.get("after").and_then(Value::as_f64);
-            let before = args.get("before").and_then(Value::as_f64);
-            let cameras: Vec<String> = args
-                .get("cameras")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let labels: Vec<String> = args
-                .get("labels")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let rows = db
-                .query(|conn| {
-                    let mut clauses = vec!["1=1".to_string()];
-                    let mut vals: Vec<rusqlite::types::Value> = Vec::new();
-                    if !cameras.is_empty() {
-                        let ph = vec!["?"; cameras.len()].join(",");
-                        clauses.push(format!("camera IN ({ph})"));
-                        for c in &cameras {
-                            vals.push(rusqlite::types::Value::Text(c.clone()));
-                        }
-                    }
-                    if !labels.is_empty() {
-                        let ph = vec!["?"; labels.len()].join(",");
-                        clauses.push(format!("label IN ({ph})"));
-                        for l in &labels {
-                            vals.push(rusqlite::types::Value::Text(l.clone()));
-                        }
-                    }
-                    if let Some(a) = after {
-                        clauses.push("start_time >= ?".to_string());
-                        vals.push(rusqlite::types::Value::Real(a));
-                    }
-                    if let Some(b) = before {
-                        clauses.push("start_time <= ?".to_string());
-                        vals.push(rusqlite::types::Value::Real(b));
-                    }
-                    vals.push(rusqlite::types::Value::Integer(limit));
-                    let sql = format!(
-                        "SELECT id, camera, label, sub_label, start_time, end_time, top_score
-                         FROM event WHERE {} ORDER BY start_time DESC LIMIT ?",
-                        clauses.join(" AND ")
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    let mapped = stmt.query_map(rusqlite::params_from_iter(vals), |r| {
-                        Ok(json!({
-                            "id": r.get::<_, String>(0)?,
-                            "camera": r.get::<_, String>(1)?,
-                            "label": r.get::<_, String>(2)?,
-                            "sub_label": r.get::<_, Option<String>>(3)?,
-                            "start_time": r.get::<_, f64>(4)?,
-                            "end_time": r.get::<_, Option<f64>>(5)?,
-                            "top_score": r.get::<_, Option<f64>>(6)?,
-                        }))
-                    })?;
-                    Ok(mapped.filter_map(|r| r.ok()).collect::<Vec<_>>())
-                })
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "events": rows, "count": rows.len() }))
-        }
-        "get_categorized_object_names" => {
-            let cfg = state.cfg();
-            let mut faces = Vec::new();
-            if let Ok(rd) = std::fs::read_dir(&cfg.face_dir) {
-                for e in rd.flatten() {
-                    if e.file_type().map(|t| t.is_dir()).unwrap_or(false)
-                        && let Some(n) = e.file_name().to_str()
-                        && n != "train"
-                    {
-                        faces.push(n.to_string());
-                    }
-                }
-            }
-            faces.sort();
-            Ok(json!({ "faces": faces }))
-        }
-        "find_similar_objects" => {
-            let payload = if let Some(eid) = args.get("event_id").and_then(Value::as_str) {
-                json!({ "event_id": eid })
-            } else {
-                json!({ "query": args.get("query").and_then(Value::as_str).unwrap_or("") })
-            };
-            let hits = state.embeddings.request("search_thumbnail", payload)?;
-            Ok(json!({ "matches": hits }))
-        }
-        "set_camera_state" => {
-            let cam = args
-                .get("camera")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "camera is required".to_string())?;
-            if !state.cfg().cameras.contains_key(cam) {
-                return Err(format!("Unknown camera '{cam}'"));
-            }
-            let feature = args
-                .get("feature")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "feature is required".to_string())?;
-            let val = args
-                .get("state")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "state is required".to_string())?;
-            state
-                .dispatcher
-                .receive_inbound(&format!("{cam}/{feature}/set"), json!(val));
-            Ok(json!({ "success": true, "camera": cam, "feature": feature, "state": val }))
-        }
-        "start_camera_watch" => {
-            let watch: VlmMonitorBody =
-                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-            if !state.cfg().cameras.contains_key(&watch.camera) {
-                return Err(format!("Unknown camera '{}'", watch.camera));
-            }
-            if state.genai.client_for_role("chat").is_none() {
-                return Err(NO_CHAT_PROVIDER.to_string());
-            }
-            let id = start_watch(state, watch, String::new())?;
-            Ok(json!({ "success": true, "job_id": id }))
-        }
-        "stop_camera_watch" => {
-            if !state.genai.monitor.stop() {
-                return Err("No active watch job to cancel".to_string());
-            }
-            Ok(json!({ "success": true }))
-        }
-        other => Err(format!("Unknown tool '{other}'")),
-    }
 }
 
 async fn execute_chat_tool(
@@ -205,7 +58,7 @@ async fn execute_chat_tool(
     }
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
-        execute_tool_inner(&st, &body.tool_name, &body.arguments)
+        chat_tools::execute(&st, &headers, &body.tool_name, &body.arguments).map(|out| out.value)
     })
     .await;
     match res {
@@ -269,7 +122,10 @@ async fn chat_completion(
         );
     };
 
-    let tools = default_chat_tool_definitions();
+    let (tools, system) = match state.full_config.read() {
+        Ok(config) => (tool_definitions(&config), system_prompt(&config)),
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
     let write_tools: HashSet<String> = tools
         .iter()
         .filter(|t| t.get("access").and_then(Value::as_str) == Some("write"))
@@ -286,6 +142,10 @@ async fn chat_completion(
     let want_stream = body.stream;
     let decisions = body.tool_decisions;
     let mut messages = body.messages;
+    // the client sends it back on later turns, so the prompt stays the same
+    if messages.first().is_none_or(|m| m["role"] != "system") {
+        messages.insert(0, json!({ "role": "system", "content": system }));
+    }
 
     let run = tokio::task::spawn_blocking(move || -> Result<(Value, Vec<Value>, usize), String> {
         let mut all_tool_calls = Vec::new();
@@ -366,12 +226,23 @@ async fn chat_completion(
             }
 
             let mut rejected = Vec::new();
+            let mut images = Vec::new();
             for tc in calls {
                 let allowed = !write_tools.contains(&tc.name)
                     || decisions.get(&tc.id).is_some_and(|d| d == "approve");
                 let out_val = if allowed {
-                    execute_tool_inner(&st, &tc.name, &tc.arguments)
-                        .unwrap_or_else(|e| json!({ "error": e }))
+                    match chat_tools::execute(&st, &headers, &tc.name, &tc.arguments) {
+                        Ok(out) => {
+                            images.extend(out.image);
+                            match &out.value {
+                                Value::Array(events) if tc.name == "search_objects" => {
+                                    events.iter().map(chat_tools::brief).collect()
+                                }
+                                _ => out.value,
+                            }
+                        }
+                        Err(e) => json!({ "error": e }),
+                    }
                 } else {
                     rejected.push(tc.name.replace('_', " "));
                     json!({ "rejected": true })
@@ -387,6 +258,15 @@ async fn chat_completion(
                     "tool_call_id": tc.id,
                     "name": tc.name,
                     "content": out_val.to_string(),
+                }));
+            }
+            for (caption, url) in images {
+                messages.push(json!({
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": caption },
+                        { "type": "image_url", "image_url": { "url": url } },
+                    ],
                 }));
             }
             if !rejected.is_empty() {
@@ -462,18 +342,18 @@ async fn chat_completion(
 }
 
 const MAX_WATCH_MINUTES: u32 = 1440;
-const NO_CHAT_PROVIDER: &str = "No GenAI provider is assigned the chat role";
+pub(super) const NO_CHAT_PROVIDER: &str = "No GenAI provider is assigned the chat role";
 
 #[derive(Deserialize)]
-struct VlmMonitorBody {
-    camera: String,
-    condition: String,
+pub(super) struct VlmMonitorBody {
+    pub camera: String,
+    pub condition: String,
     #[serde(default = "default_vlm_dur")]
     max_duration_minutes: u32,
     #[serde(default)]
     labels: Vec<String>,
     #[serde(default)]
-    zones: Vec<String>,
+    pub zones: Vec<String>,
 }
 
 fn default_vlm_dur() -> u32 {
@@ -509,7 +389,11 @@ async fn start_vlm_monitor(
     }
 }
 
-fn start_watch(state: &ApiState, body: VlmMonitorBody, username: String) -> Result<String, String> {
+pub(super) fn start_watch(
+    state: &ApiState,
+    body: VlmMonitorBody,
+    username: String,
+) -> Result<String, String> {
     let job = WatchJob {
         camera: body.camera,
         condition: body.condition,

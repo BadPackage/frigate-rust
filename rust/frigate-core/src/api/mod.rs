@@ -4,6 +4,7 @@ pub mod app;
 pub mod auth;
 pub mod camera;
 pub mod chat;
+mod chat_tools;
 pub mod classification;
 pub mod config_view;
 pub mod coverage;

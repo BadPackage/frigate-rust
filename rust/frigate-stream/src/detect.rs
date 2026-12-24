@@ -367,7 +367,7 @@ impl Detector {
         tracker: &mut Tracker,
         stats: &CameraStats,
     ) -> Result<bool, String> {
-        decoder.send(&frame.data, frame.pts)?;
+        decoder.send(&frame.data, frame.pts + frame.cts)?;
         let mut decoded_any = false;
         let clock = frame.track().clock_rate as f64;
 

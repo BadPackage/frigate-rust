@@ -25,7 +25,7 @@ Completed milestones:
 
 Ported on 2026-12-24: GenAI object and review descriptions, review summaries, GenAI embeddings and transcription, the chat camera watch monitor, PTZ autotracking, debug replay, generated examples for state classification, and bird classification. Tested with fake providers, a simulated ONVIF camera and synthetic video, not yet with a real model, PTZ camera or bird.
 
-Not ported (returns 501): LPR `reprocess_plate`. Upstream's handler returns before doing anything, so there is nothing to port.
+Also ported on 2026-12-24: the 12 chat tools and the system prompt, and `PUT /lpr/reprocess`, which reads the plate of a finished event from its recording. Upstream's handler returns before doing anything. It runs only when asked, not after every event. Chat replies still arrive in one piece instead of word by word.
 
 Baseline for measuring (2026-12-13, 1 camera, before the fold-in, 10 min, `testing-scripts/footprint_baseline.py` run in the container): 26 processes, 42% CPU (main Python 10.6%, session 18.6%, detector 8.1%, embeddings 3.3%), 99 `ffprobe` + 50 `ffmpeg` spawns, API p50/p95 `/review` 7.9/9.3 ms, `/events` 7.7/10.1 ms, `/stats` 2.0/2.6 ms, `/config` 2.6/3.3 ms; anonymous RSS 4352 MB (detector 3074, main Python 418, recording 206, session 151, review 110, second `python3 -m frigate` 102, output 93, embeddings 82, ffmpeg 24, serve 26).
 
@@ -33,13 +33,12 @@ Baseline for measuring (2026-12-13, 1 camera, before the fold-in, 10 min, `testi
 
 Two reviews compared streaming and the detector with the old Python. Fixed: recordings lost when detection stalls, live view and restream recovery, object masks and filters, plate recognition, the region grid, face and custom classification rules, live enrichment settings, snapshot work on the tracking thread, and slow summaries.
 
-Still open:
+Fixed on 2026-12-24:
 
-- License plates aren't read from recordings after an event
-- RF-DETR scores use softmax instead of sigmoid
-- Models with FP16 inputs or outputs don't load (FP16 weights with float32 inputs and outputs do)
-- B-frame timing over RTSP and WebRTC
-- WebP snapshots are lossless and ignore `quality`
+- RF-DETR scores use a sigmoid, as the model was trained, and are usually higher than upstream's: check `min_score` and `threshold` when switching to it
+- Detection and enrichment models can have FP16, BF16, FP32 or FP64 inputs and outputs: frames and tokens are converted to what the model declares (`frigate-detector/src/tensor.rs`). `docs/docs/configuration/object_detectors.md` lists which format suits which hardware
+- B-frames go out over RTSP and WebRTC with the time they are shown
+- WebP snapshots are lossy and follow `quality`. The Rust encoder's files are 1.3 to 2.3 times the size of libwebp's
 
 ## Remaining Host Validation
 - Build and boot the `standard`, `cuda`, and `rocm` container images on the target host and verify Home Assistant integration and E2E suites.

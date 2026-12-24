@@ -4,12 +4,13 @@
 pub mod config;
 pub mod ipc;
 pub mod metrics;
+mod plates;
 pub mod processors;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,7 @@ use self::ipc::{
     DEFAULT_COMMS, DEFAULT_EMBEDDINGS, DEFAULT_PROXY_PUB, DEFAULT_PROXY_SUB, MaintainerIpc,
 };
 use self::metrics::MaintainerMetrics;
+use self::plates::PlateReader;
 use self::processors::{
     AudioTranscriptionProcessor, BirdProcessor, CustomClassificationManager, FaceProcessor,
     LprProcessor, SemanticTriggerProcessor,
@@ -219,6 +221,13 @@ fn run_maintainer(
         config.lpr.model_size.clone(),
         config.lpr.device.clone(),
     ));
+    let plates = PlateReader {
+        engine: Arc::clone(&lpr_engine),
+        db: Arc::clone(&db),
+        ffmpeg_path: config.ffmpeg_path.clone(),
+        clips_dir: config.clips_dir.clone(),
+        running: Arc::default(),
+    };
     let mut lpr = LprProcessor::new(
         config.lpr.clone(),
         lpr_engine,
@@ -239,7 +248,6 @@ fn run_maintainer(
 
     let mut last_stats = Instant::now();
     let mut last_expire = Instant::now();
-    let _recordings_available: Mutex<HashMap<String, f64>> = Mutex::new(HashMap::new());
 
     crate::info!("Rust embeddings maintainer started on {embeddings_ep}");
 
@@ -291,6 +299,8 @@ fn run_maintainer(
                 &mut face,
                 &mut custom,
                 &audio_proc,
+                &lpr,
+                &plates,
                 &mut trigger_proc,
                 &config.cameras,
                 &ipc,
@@ -329,17 +339,6 @@ fn run_maintainer(
                 "detection/video" => {
                     handle_detection_video(&payload, &config.cameras, &mut custom, &mut lpr, &ipc);
                 }
-                "recordings/saved" => {
-                    if let Some(arr) = payload.as_array()
-                        && arr.len() >= 3
-                        && let (Some(cam), Some(ts)) = (arr[0].as_str(), arr[2].as_f64())
-                    {
-                        _recordings_available
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(cam.to_string(), ts);
-                    }
-                }
                 _ => {}
             }
         }
@@ -370,9 +369,11 @@ fn handle_embeddings_request(
     face: &mut FaceProcessor,
     custom: &mut CustomClassificationManager,
     audio: &AudioTranscriptionProcessor,
+    lpr: &LprProcessor,
+    plates: &PlateReader,
     trigger_proc: &mut SemanticTriggerProcessor,
     cameras: &HashMap<String, CameraMaintainerConfig>,
-    ipc: &MaintainerIpc,
+    ipc: &Arc<MaintainerIpc>,
 ) -> Option<Value> {
     match topic {
         "embed_description" => {
@@ -443,7 +444,11 @@ fn handle_embeddings_request(
             Some(json!({"success": ok}))
         }
         "transcribe_audio" => Some(audio.handle_request(data)),
-        "reprocess_plate" => Some(json!({"success": false, "message": "Not available"})),
+        "reprocess_plate" => {
+            let event = &data["event"];
+            let camera = event["camera"].as_str().and_then(|name| cameras.get(name));
+            Some(json!(plates.start(event, lpr.config(), camera, ipc)))
+        }
         "clear_face_classifier" | "recognize_face" | "register_face" | "reprocess_face" => {
             face.handle_request(topic, data)
         }

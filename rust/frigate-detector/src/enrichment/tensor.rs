@@ -1,3 +1,4 @@
+use half::{bf16, f16};
 use ort::value::{DynValue, Outlet, Tensor, TensorElementType, ValueType};
 
 use super::protocol::{IoMeta, MAX_PAYLOAD_BYTES, TensorSpec};
@@ -5,6 +6,8 @@ use super::protocol::{IoMeta, MAX_PAYLOAD_BYTES, TensorSpec};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dtype {
     F32,
+    F16,
+    Bf16,
     F64,
     I64,
     I32,
@@ -21,6 +24,8 @@ impl Dtype {
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "f32" => Ok(Self::F32),
+            "f16" => Ok(Self::F16),
+            "bf16" => Ok(Self::Bf16),
             "f64" => Ok(Self::F64),
             "i64" => Ok(Self::I64),
             "i32" => Ok(Self::I32),
@@ -38,6 +43,8 @@ impl Dtype {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::F32 => "f32",
+            Self::F16 => "f16",
+            Self::Bf16 => "bf16",
             Self::F64 => "f64",
             Self::I64 => "i64",
             Self::I32 => "i32",
@@ -54,7 +61,7 @@ impl Dtype {
     pub fn byte_size(self) -> usize {
         match self {
             Self::I8 | Self::U8 | Self::Bool => 1,
-            Self::I16 | Self::U16 => 2,
+            Self::F16 | Self::Bf16 | Self::I16 | Self::U16 => 2,
             Self::F32 | Self::I32 | Self::U32 => 4,
             Self::F64 | Self::I64 | Self::U64 => 8,
         }
@@ -63,6 +70,8 @@ impl Dtype {
     pub fn from_ort(ty: TensorElementType) -> Result<Self, String> {
         match ty {
             TensorElementType::Float32 => Ok(Self::F32),
+            TensorElementType::Float16 => Ok(Self::F16),
+            TensorElementType::Bfloat16 => Ok(Self::Bf16),
             TensorElementType::Float64 => Ok(Self::F64),
             TensorElementType::Int64 => Ok(Self::I64),
             TensorElementType::Int32 => Ok(Self::I32),
@@ -157,6 +166,8 @@ pub(super) fn bytes_to_ort_tensor(spec: &TensorSpec, raw: &[u8]) -> Result<DynVa
 
     let tensor = match dtype {
         Dtype::F32 => from_le!(f32, 4),
+        Dtype::F16 => from_le!(f16, 2),
+        Dtype::Bf16 => from_le!(bf16, 2),
         Dtype::F64 => from_le!(f64, 8),
         Dtype::I64 => from_le!(i64, 8),
         Dtype::I32 => from_le!(i32, 4),
@@ -230,6 +241,8 @@ pub(super) fn ort_value_to_bytes(
 
     let (shape, bytes) = match dtype {
         Dtype::F32 => extract_le!(f32),
+        Dtype::F16 => extract_le!(f16),
+        Dtype::Bf16 => extract_le!(bf16),
         Dtype::F64 => extract_le!(f64),
         Dtype::I64 => extract_le!(i64),
         Dtype::I32 => extract_le!(i32),
@@ -262,44 +275,6 @@ pub(super) fn ort_value_to_bytes(
     })
 }
 
-pub(super) fn ort_value_to_native_f32(
-    name: &str,
-    value: &DynValue,
-) -> Result<NativeOutput, String> {
-    let ValueType::Tensor { ty, .. } = value.dtype() else {
-        return Err(format!(
-            "unsupported output value type for {name:?}: {:?}",
-            value.dtype()
-        ));
-    };
-
-    fn extract<T: ort::value::PrimitiveTensorElementType + Copy>(
-        name: &str,
-        value: &DynValue,
-        convert: impl Fn(T) -> f32,
-    ) -> Result<NativeOutput, String> {
-        let (shape, data) = value.try_extract_tensor::<T>().map_err(|e| e.to_string())?;
-        let shape = extract_shape_usize(name, shape)?;
-        Ok(NativeOutput {
-            name: name.to_string(),
-            shape,
-            data: data.iter().copied().map(convert).collect(),
-        })
-    }
-
-    match ty {
-        TensorElementType::Float32 => extract::<f32>(name, value, |v| v),
-        TensorElementType::Float64 => extract::<f64>(name, value, |v| v as f32),
-        TensorElementType::Int64 => extract::<i64>(name, value, |v| v as f32),
-        TensorElementType::Int32 => extract::<i32>(name, value, |v| v as f32),
-        TensorElementType::Uint8 => extract::<u8>(name, value, |v| v as f32),
-        TensorElementType::Int8 => extract::<i8>(name, value, |v| v as f32),
-        other => Err(format!(
-            "unsupported native output tensor element type {other:?} for {name:?}"
-        )),
-    }
-}
-
 pub(super) fn outlet_meta(outlet: &Outlet) -> IoMeta {
     match outlet.dtype() {
         ValueType::Tensor { ty, shape, .. } => IoMeta {
@@ -323,6 +298,8 @@ mod tests {
     fn dtype_validation_covers_all_supported_types_and_errors() {
         let cases = [
             ("f32", 4usize),
+            ("f16", 2),
+            ("bf16", 2),
             ("f64", 8),
             ("i64", 8),
             ("i32", 4),

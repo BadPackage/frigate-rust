@@ -239,12 +239,11 @@ fn rfdetr(boxes: &Output, logits: &Output) -> Result<Detections, String> {
     let mut candidate_labels = Vec::new();
 
     for i in 0..n {
-        let row = &logits.data[i * classes..(i + 1) * classes];
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp: Vec<f32> = row.iter().map(|v| (v - max).exp()).collect();
-        let sum: f32 = exp.iter().sum();
         // the first class is skipped, so labels are shifted down by one
-        let (label, score) = argmax(exp[1..].iter().map(|e| e / sum));
+        let row = &logits.data[i * classes + 1..(i + 1) * classes];
+        let (label, logit) = argmax(row.iter().copied());
+        // trained with a focal loss: each class has its own probability
+        let score = 1.0 / (1.0 + (-logit).exp());
 
         if score > THRESHOLD {
             let [cx, cy, bw, bh]: [f32; 4] = std::array::from_fn(|j| boxes.data[i * 4 + j]);
@@ -582,6 +581,24 @@ mod tests {
             [0.6, 0.6, 0.8, 0.8],
         ];
         assert_eq!(nms(&boxes, &[0.9, 0.8, 0.7], 0.4, 0.4), vec![0, 2]);
+    }
+
+    #[test]
+    fn rfdetr_classes_are_scored_on_their_own() {
+        let boxes = Output {
+            shape: vec![1, 2, 4],
+            data: vec![0.5, 0.5, 0.2, 0.4, 0.2, 0.2, 0.1, 0.1],
+        };
+        let logits = Output {
+            shape: vec![1, 2, 4],
+            data: vec![9.0, 1.0, 1.0, 2.0, 0.0, -1.0, -0.5, -2.0],
+        };
+        let found = decode(ModelType::Rfdetr, &[boxes, logits], 320, 320).unwrap();
+        let expected = [2.0, 0.880_797, 0.3, 0.4, 0.7, 0.6];
+        for (value, expected) in found[0].iter().zip(expected) {
+            assert!((value - expected).abs() < 1e-5, "{:?}", found[0]);
+        }
+        assert_eq!(found[1], [0.0; 6]);
     }
 
     #[test]

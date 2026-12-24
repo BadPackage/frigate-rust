@@ -72,15 +72,21 @@ const CODEC_MISMATCH: &str = "codecs not matched";
 /// at once and shown at the live edge instead of setting the browser's
 /// playout that far behind. The shift shrinks to nothing as frames come on
 /// time, which keep their own timestamps, and the result always moves
-/// forward.
+/// forward. A B-frame on time steps back to where it is shown.
 #[derive(Default)]
 struct LiveClock {
     last: Option<i64>,
+    /// The last time that wasn't the frame's own.
+    moved: Option<i64>,
 }
 
 impl LiveClock {
-    fn place(&mut self, pts: i64, age: f64, clock_rate: u32) -> i64 {
-        let mut time = pts;
+    fn place(&mut self, shown: i64, cts: i64, age: f64, clock_rate: u32) -> i64 {
+        if cts < 0 && age <= BEHIND_LIVE && self.moved.is_none_or(|moved| shown > moved) {
+            return shown;
+        }
+
+        let mut time = shown;
 
         if age > BEHIND_LIVE {
             time += ((age - BEHIND_LIVE) * f64::from(clock_rate)) as i64;
@@ -88,6 +94,10 @@ impl LiveClock {
 
         if let Some(last) = self.last {
             time = time.max(last + CATCH_UP_STEP);
+        }
+
+        if time != shown {
+            self.moved = Some(time);
         }
 
         self.last = Some(time);
@@ -300,6 +310,7 @@ impl WebRtc {
             timelines: HashMap::new(),
             video_clock: LiveClock::default(),
             need_key: true,
+            first_shown: 0,
             replayed_at: None,
             replay_wait: REPLAY_INTERVAL,
             last_audio: None,
@@ -465,6 +476,7 @@ struct Peer {
     local_candidate: SocketAddr,
     timelines: HashMap<Kind, Timeline>,
     video_clock: LiveClock,
+    first_shown: i64,
     need_key: bool,
     replayed_at: Option<Instant>,
     replay_wait: Duration,
@@ -703,7 +715,6 @@ impl Peer {
             if self.need_key && !frame.key {
                 return Ok(());
             }
-            self.need_key = false;
         } else if (self.need_key && self.video.is_some()) || unix_now() - frame.wall > STALE_AUDIO {
             return Ok(());
         }
@@ -714,6 +725,18 @@ impl Peer {
             .or_insert_with(|| Timeline::new(track.clock_rate))
             .map(frame);
         let time = timeline_pts.max(0) as u64;
+        let shown = timeline_pts + frame.cts;
+
+        if frame.kind == Kind::Video {
+            if self.need_key {
+                self.need_key = false;
+                self.first_shown = shown;
+            }
+            // shown before the key frame playback starts at, so it can't be decoded
+            if shown < self.first_shown {
+                return Ok(());
+            }
+        }
 
         if frame.kind == Kind::Audio {
             if self.last_audio.is_some_and(|last| timeline_pts <= last) {
@@ -728,9 +751,12 @@ impl Peer {
                 let Some((mid, pt)) = self.video else {
                     return Ok(());
                 };
-                let time =
-                    self.video_clock
-                        .place(timeline_pts, unix_now() - frame.wall, track.clock_rate);
+                let time = self.video_clock.place(
+                    shown,
+                    frame.cts,
+                    unix_now() - frame.wall,
+                    track.clock_rate,
+                );
                 let time = time.max(0) as u64;
                 let params = if frame.key {
                     track.parameter_sets()
@@ -1125,7 +1151,7 @@ mod tests {
     fn a_key_frame_backlog_is_placed_at_the_live_edge() {
         let mut clock = LiveClock::default();
         let backlog: Vec<i64> = (0..50)
-            .map(|i| clock.place(i * 3600, 2.0 - f64::from(i as u32) * 0.04, 90_000))
+            .map(|i| clock.place(i * 3600, 0, 2.0 - f64::from(i as u32) * 0.04, 90_000))
             .collect();
 
         assert_eq!(backlog[0], 171_000);
@@ -1133,7 +1159,7 @@ mod tests {
         assert!(backlog[47] - backlog[0] == 47 * CATCH_UP_STEP);
 
         let live: Vec<i64> = (50..60)
-            .map(|i| clock.place(i * 3600, 0.01, 90_000))
+            .map(|i| clock.place(i * 3600, 0, 0.01, 90_000))
             .collect();
         assert!(live[0] > *backlog.last().unwrap());
         assert!(live.windows(2).all(|w| w[1] - w[0] == 3600));
@@ -1159,8 +1185,26 @@ mod tests {
 
         for i in 0..100 {
             let jitter = f64::from((i % 5) as u32) * 0.02;
-            assert_eq!(clock.place(i * 3000, jitter, 90_000), i * 3000);
+            assert_eq!(clock.place(i * 3000, 0, jitter, 90_000), i * 3000);
         }
+    }
+
+    #[test]
+    fn b_frames_go_out_with_the_time_they_are_shown() {
+        let mut clock = LiveClock::default();
+        let place = |clock: &mut LiveClock, (shown, cts), age| clock.place(shown, cts, age, 90_000);
+
+        let frames = [(0, 0), (9000, 0), (3000, -6001), (6000, -3002), (18000, 0)];
+        for frame in frames {
+            assert_eq!(place(&mut clock, frame, 0.01), frame.0);
+        }
+
+        // moved forward to the live edge: nothing may land behind that
+        let mut clock = LiveClock::default();
+        let first = place(&mut clock, (0, 0), 1.0);
+        let second = place(&mut clock, (9000, 0), 0.9);
+        let third = place(&mut clock, (3000, -6001), 0.05);
+        assert!(first > 0 && second > first && third > second);
     }
 
     #[test]

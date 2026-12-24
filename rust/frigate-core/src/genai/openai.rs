@@ -12,7 +12,7 @@ use super::{ChatResult, ChatToolCall, EmbedInput, GenAiProviderKind};
 
 const MAX_REPLY: u64 = 64 * 1024 * 1024;
 
-pub(super) fn data_url(jpeg: &[u8]) -> String {
+pub(crate) fn data_url(jpeg: &[u8]) -> String {
     format!("data:image/jpeg;base64,{}", B64_STD.encode(jpeg))
 }
 
@@ -260,7 +260,7 @@ impl OpenAiClient {
         }
     }
 
-    fn llama_context_size(&self) -> Option<usize> {
+    fn llama_props(&self) -> Option<Value> {
         let base = self.base_url.trim_end_matches("/v1");
         let model = utf8_percent_encode(&self.model, NON_ALPHANUMERIC);
         let agent = ureq::Agent::config_builder()
@@ -279,9 +279,41 @@ impl OpenAiClient {
             }
             let text = request.call().ok()?.body_mut().read_to_string().ok()?;
             let props: Value = serde_json::from_str(&text).ok()?;
-            let size = props["default_generation_settings"]["n_ctx"].as_u64()?;
-            usize::try_from(size).ok()
+            props["default_generation_settings"]
+                .is_object()
+                .then_some(props)
         })
+    }
+
+    fn llama_context_size(&self) -> Option<usize> {
+        let size = self.llama_props()?["default_generation_settings"]["n_ctx"].as_u64()?;
+        usize::try_from(size).ok()
+    }
+
+    /// Whether the model takes images, as far as the server tells.
+    pub fn supports_vision(&self) -> bool {
+        let told = match self.kind {
+            GenAiProviderKind::LlamaCpp => self
+                .llama_props()
+                .and_then(|props| props["modalities"]["vision"].as_bool()),
+            GenAiProviderKind::Ollama => self.ollama_capabilities().map(|found| {
+                found
+                    .iter()
+                    .any(|capability| capability.as_str() == Some("vision"))
+            }),
+            _ => None,
+        };
+        told.unwrap_or(true)
+    }
+
+    fn ollama_capabilities(&self) -> Option<Vec<Value>> {
+        let base = self.base_url.trim_end_matches("/v1");
+        let body = serde_json::to_vec(&json!({ "model": self.model })).ok()?;
+        let reply = self
+            .post(&format!("{base}/api/show"), "application/json", &body)
+            .ok()?;
+        let reply: Value = serde_json::from_str(&reply).ok()?;
+        reply["capabilities"].as_array().cloned()
     }
 
     pub fn context_size(&self) -> usize {

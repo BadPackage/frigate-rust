@@ -13,6 +13,7 @@ pub mod maintainer;
 pub mod semantic;
 pub mod shm;
 pub mod state;
+pub mod tensor;
 pub mod track;
 pub mod transform;
 pub mod whisper;

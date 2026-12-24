@@ -11,8 +11,8 @@ use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, ImageEncoder};
+use image_webp::{ColorType, EncoderParams, WebPEncoder};
 
 use super::config::{CameraStateConfig, DrawOptions, SavedSnapshot, TimestampStyleConfig};
 use super::tracked_object::TrackedObjectState;
@@ -419,6 +419,17 @@ fn format_snapshot_label(
     }
 }
 
+/// The encoder's quality with the quantizer libwebp uses at `quality`.
+fn libwebp_quality(quality: u8) -> u8 {
+    let q = f64::from(quality.min(100)) / 100.0;
+    let linear = if q < 0.75 {
+        q * 2.0 / 3.0
+    } else {
+        2.0 * q - 1.0
+    };
+    (linear.cbrt() * 100.0).round() as u8
+}
+
 pub fn encode_bgr_image(bgr: &Image, ext: &str, quality: Option<u8>) -> Result<Vec<u8>, String> {
     let mut rgb = vec![0u8; bgr.width * bgr.height * 3];
     for (src, dst) in bgr
@@ -449,8 +460,12 @@ pub fn encode_bgr_image(bgr: &Image, ext: &str, quality: Option<u8>) -> Result<V
                 .map_err(|e| format!("png encode failed: {e}"))?;
         }
         "webp" => {
-            let enc = WebPEncoder::new_lossless(Cursor::new(&mut out));
-            enc.write_image(&rgb, w, h, ExtendedColorType::Rgb8)
+            let mut params = EncoderParams::default();
+            params.use_lossy = true;
+            params.lossy_quality = libwebp_quality(quality.unwrap_or(60));
+            let mut enc = WebPEncoder::new(&mut out);
+            enc.set_params(params);
+            enc.encode(&rgb, w, h, ColorType::Rgb8)
                 .map_err(|e| format!("webp encode failed: {e}"))?;
         }
         other => return Err(format!("unsupported image extension: {other}")),
@@ -840,4 +855,35 @@ pub fn render_current_frame(
     }
 
     img
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webp_size_and_detail_follow_the_quality() {
+        let (width, height) = (320, 180);
+        let mut image = Image::new(width, height, 3);
+        for (i, px) in image.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (x, y) = ((i % width) as f64, (i / width) as f64);
+            let wave = (x * 0.21).sin() * (y * 0.13).cos() * 60.0;
+            *px = [(128.0 + wave) as u8, (x * 0.7) as u8, (y * 1.3) as u8];
+        }
+        let encoded = |quality| {
+            let webp = encode_bgr_image(&image, "webp", Some(quality)).unwrap();
+            let decoded = image::load_from_memory(&webp).unwrap().to_rgb8();
+            assert_eq!(decoded.dimensions(), (width as u32, height as u32));
+            let error: f64 = decoded
+                .pixels()
+                .zip(image.data.as_chunks::<3>().0)
+                .map(|(a, b)| (f64::from(a[0]) - f64::from(b[2])).abs())
+                .sum();
+            (webp.len(), error / (width * height) as f64)
+        };
+        let (small, rough) = encoded(20);
+        let (large, fine) = encoded(95);
+        assert!(small < large, "{small} {large}");
+        assert!(fine < rough && fine < 4.0, "{fine} {rough}");
+    }
 }

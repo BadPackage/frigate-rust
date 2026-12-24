@@ -20,6 +20,7 @@ hkdf = "0.13"
 hmac = "0.13"
 http = "1"
 image = { version = "0.25.10", default-features = false, features = ["webp", "jpeg", "png"] }
+image-webp = "0.2.5"
 jiff = "1.1"
 libc = "0.2"
 libloading = "0.9"

@@ -814,7 +814,7 @@ fn queue_batch(
 }
 
 #[derive(Deserialize, Default)]
-struct ExportRecordingsBody {
+pub(super) struct ExportRecordingsBody {
     #[serde(default)]
     source: PlaybackSource,
     name: Option<String>,
@@ -855,7 +855,7 @@ async fn export_custom(
     .await
 }
 
-fn queue_export(
+pub(super) fn queue_export(
     state: &ApiState,
     headers: &HeaderMap,
     camera: String,
@@ -1184,6 +1184,20 @@ fn insert_case(db: &CoreDb, name: &str, description: Option<&str>) -> Result<Val
     }))
 }
 
+/// Every case, newest first.
+pub(super) fn cases(db: &CoreDb) -> rusqlite::Result<Vec<Value>> {
+    let mut rows = db.query(|conn| {
+        conn.prepare("SELECT id, name, description, created_at, updated_at FROM exportcase")?
+            .query_map([], row_to_case)?
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    rows.sort_by(|a, b| {
+        let created = |v: &Value| v["created_at"].as_f64().unwrap_or(0.0);
+        created(b).total_cmp(&created(a))
+    });
+    Ok(rows)
+}
+
 async fn list_cases(State(state): State<ApiState>, headers: HeaderMap) -> Response {
     if let Err(resp) = require_authenticated(&headers) {
         return resp;
@@ -1192,21 +1206,7 @@ async fn list_cases(State(state): State<ApiState>, headers: HeaderMap) -> Respon
         Ok(d) => d,
         Err(r) => return r,
     };
-    let rows = db.query(|conn| {
-        conn.prepare("SELECT id, name, description, created_at, updated_at FROM exportcase")?
-            .query_map([], row_to_case)?
-            .collect::<Result<Vec<_>, _>>()
-    });
-    match rows {
-        Ok(mut rows) => {
-            rows.sort_by(|a, b| {
-                let created = |v: &Value| v["created_at"].as_f64().unwrap_or(0.0);
-                created(b).total_cmp(&created(a))
-            });
-            Json(rows).into_response()
-        }
-        Err(e) => db_error(e),
-    }
+    cases(&db).map_or_else(db_error, |rows| Json(rows).into_response())
 }
 
 #[derive(Deserialize)]

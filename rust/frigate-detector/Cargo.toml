@@ -9,13 +9,15 @@ publish = false
 [dependencies]
 base64 = "0.23"
 frigate-whisper = { path = "../frigate-whisper" }
+half = "2"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+image-webp = "0.2.5"
 libc = "0.2"
 memmap2 = "0.9"
 # load-dynamic: each image ships its own libonnxruntime (CPU, CUDA/TensorRT,
 # OpenVINO or ROCm build), found through ORT_DYLIB_PATH. api-24 is the oldest
 # ONNX Runtime the images carry (onnxruntime-openvino 1.24).
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24", "cuda", "tensorrt", "openvino"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24", "half", "cuda", "tensorrt", "openvino"] }
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled", "load_extension"] }
 serde = { version = "1", features = ["derive"] }

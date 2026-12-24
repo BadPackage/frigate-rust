@@ -491,14 +491,6 @@ impl ApiState {
     }
 }
 
-/// For features the Rust runtime does not have yet.
-pub fn unavailable(feature: &str) -> Response {
-    json_error(
-        StatusCode::NOT_IMPLEMENTED,
-        format!("{feature} is not available in this version."),
-    )
-}
-
 pub fn now_ts() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

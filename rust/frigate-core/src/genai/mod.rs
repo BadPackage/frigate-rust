@@ -1,4 +1,5 @@
 mod annotations;
+pub mod chat;
 pub mod descriptions;
 pub mod gemini;
 pub mod monitor;
@@ -129,6 +130,13 @@ impl ProviderClient {
         match self {
             Self::OpenAi(c) => c.context_size(),
             Self::Gemini(_) => 1_000_000,
+        }
+    }
+
+    pub fn supports_vision(&self) -> bool {
+        match self {
+            Self::OpenAi(c) => c.supports_vision(),
+            Self::Gemini(_) => true,
         }
     }
 
@@ -287,107 +295,6 @@ impl GenAiManager {
         let client = ProviderClient::from_config(cfg, Duration::from_secs(10))?;
         client.list_models()
     }
-}
-
-/// Built-in OpenAI-compatible tool definitions exposed by `GET /chat/tools`
-/// and used by `POST /chat/completion`.
-pub fn default_chat_tool_definitions() -> Vec<Value> {
-    vec![
-        json!({
-            "type": "function",
-            "access": "read",
-            "function": {
-                "name": "search_objects",
-                "description": "Search tracked objects in the Frigate database by camera, label, sub_label, zone, or time range.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "cameras": { "type": "array", "items": { "type": "string" } },
-                        "labels": { "type": "array", "items": { "type": "string" } },
-                        "sub_labels": { "type": "array", "items": { "type": "string" } },
-                        "after": { "type": "number" },
-                        "before": { "type": "number" },
-                        "limit": { "type": "integer", "default": 20 }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "access": "read",
-            "function": {
-                "name": "get_categorized_object_names",
-                "description": "List known face names, recognized license plates, and custom classification labels.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "object_type": { "type": "string" }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "access": "read",
-            "function": {
-                "name": "find_similar_objects",
-                "description": "Find visually or semantically similar tracked objects using Frigate embeddings.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "event_id": { "type": "string" },
-                        "limit": { "type": "integer", "default": 10 }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "access": "write",
-            "function": {
-                "name": "set_camera_state",
-                "description": "Toggle a camera feature such as detect, motion, recordings, snapshots, or notifications.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "camera": { "type": "string" },
-                        "feature": { "type": "string" },
-                        "state": { "type": "string", "enum": ["ON", "OFF"] }
-                    },
-                    "required": ["camera", "feature", "state"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "access": "write",
-            "function": {
-                "name": "start_camera_watch",
-                "description": "Start a continuous watch job that monitors a camera and notifies the user when a condition is met, e.g. 'tell me when guests arrive'. Only one watch job can run at a time. Returns a job ID.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "camera": { "type": "string", "description": "Camera ID to monitor." },
-                        "condition": { "type": "string", "description": "Natural-language description of the condition to watch for." },
-                        "max_duration_minutes": { "type": "integer", "description": "Maximum time to watch before giving up (minutes, default 60)." },
-                        "labels": { "type": "array", "items": { "type": "string" }, "description": "Object labels that should trigger a check. If omitted, any detection does." },
-                        "zones": { "type": "array", "items": { "type": "string" }, "description": "Zone names to filter by." }
-                    },
-                    "required": ["camera", "condition"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "access": "write",
-            "function": {
-                "name": "stop_camera_watch",
-                "description": "Cancel the currently running watch job.",
-                "parameters": { "type": "object", "properties": {}, "required": [] }
-            }
-        }),
-    ]
 }
 
 #[cfg(test)]

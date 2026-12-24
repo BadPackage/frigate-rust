@@ -21,6 +21,19 @@ struct Case {
     detections: usize,
 }
 
+/// Python scores RF-DETR with a softmax, which it wasn't trained for. These
+/// logits give the same scores with a sigmoid.
+fn softmax_to_sigmoid(logits: &mut Output) {
+    let classes = *logits.shape.last().unwrap();
+    for row in logits.data.chunks_mut(classes) {
+        let sum: f32 = row.iter().map(|v| v.exp()).sum();
+        for v in row {
+            let p = v.exp() / sum;
+            *v = (p / (1.0 - p)).ln();
+        }
+    }
+}
+
 fn check(name: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -28,7 +41,10 @@ fn check(name: &str) {
     let fixture: Fixture = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert!(!fixture.cases.is_empty());
 
-    for case in fixture.cases {
+    for mut case in fixture.cases {
+        if matches!(fixture.model_type, ModelType::Rfdetr) {
+            softmax_to_sigmoid(&mut case.outputs[1]);
+        }
         let actual = decode(fixture.model_type, &case.outputs, case.width, case.height)
             .unwrap_or_else(|e| panic!("{name} seed {}: {e}", case.seed));
         let found = actual.iter().filter(|row| row[1] > 0.0).count();

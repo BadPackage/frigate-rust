@@ -41,12 +41,12 @@ models:
 
 Each entry in `devices` is `onnx`, optionally followed by a colon and the hardware to run on:
 
-| Device          | Runs on                                                                                       |
-| --------------- | --------------------------------------------------------------------------------------------- |
-| `onnx`          | The best hardware the image supports: the GPU when there is one, otherwise the CPU (`AUTO`)   |
-| `onnx:CPU`      | The CPU, through OpenVINO in the standard x86_64 image and ONNX Runtime's CPU provider otherwise |
-| `onnx:OpenVINO` | The CPU through OpenVINO, standard x86_64 image                                               |
-| `onnx:0`        | The GPU with that index: CUDA in the `-cuda` image, MIGraphX in the `-rocm` image         |
+| Device          | Runs on                                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `onnx`          | The best hardware the image supports: the GPU when there is one, otherwise the CPU (`AUTO`)                                |
+| `onnx:CPU`      | The CPU, through OpenVINO in the standard x86_64 image and ONNX Runtime's CPU provider otherwise                           |
+| `onnx:OpenVINO` | The CPU through OpenVINO, standard x86_64 image                                                                            |
+| `onnx:0`        | The GPU with that index: CUDA in the `-cuda` image, MIGraphX in the `-rocm` image                                          |
 | `onnx:Tensorrt` | TensorRT on the first Nvidia GPU when its libraries are present, otherwise CUDA. Set `USE_FP16=true` to build fp16 engines |
 
 A device that the image or the host can't provide falls back to the CPU, and the detector's log says so. Listing several devices runs the model on all of them, and listing the **same** device more than once runs additional inference processes against it, which can improve throughput on hardware that keeps up with more than one stream:
@@ -57,6 +57,21 @@ models:
       - onnx:0
       - onnx:0
 ```
+
+### Model precision
+
+An ONNX model can be exported in several number formats. Frigate reads the format from the model, so there is nothing to configure: export the model in the format you want and set its `path`. The inputs and outputs can be FP16, BF16, FP32 or FP64, and `uint8` works as an input too. Keep `input_dtype` as it is for the FP32 version of the model.
+
+| Format          | Nvidia (CUDA)                                                                                        | AMD (MIGraphX)          | CPU (OpenVINO, amd64)                                                   | CPU (arm64)             |
+| --------------- | ---------------------------------------------------------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------- | ----------------------- |
+| FP16            | **Recommended**: faster, and half the file size                                                      | Should work, not tested | Works, no faster than FP32                                              | Should work, not tested |
+| FP32            | Works                                                                                                | Works                   | Works                                                                   | Works                   |
+| INT8 (QDQ)      | Works, but slower than FP32                                                                          | Should work, not tested | **Fastest** on CPUs with VNNI                                           | Should work, not tested |
+| BF16            | Works if every layer has a BF16 version                                                              | Not tested              | Does not load                                                           | Not tested              |
+| FP64            | Works, but far slower                                                                                | Not tested              | Does not load for detection models                                      | Not tested              |
+| FP8, INT4, INT2 | Weights only: smaller files, not faster, and INT4 and INT2 can ruin the accuracy of detection models | Not tested              | Weights only: FP8 is much slower, INT4 as fast as FP32, INT2 not tested | Not tested              |
+
+INT8 models need to be calibrated with images from your own cameras, and lose some accuracy. Compare their scores with the FP32 model before relying on them.
 
 ### Running more than one model
 

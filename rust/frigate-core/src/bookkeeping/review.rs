@@ -198,14 +198,9 @@ fn write_review_thumb_from_yuv(
     let target_w = (((THUMB_HEIGHT as f64) * (cw as f64) / (ch as f64)) as u32).max(1);
     let resized = image::imageops::resize(&rgb, target_w, THUMB_HEIGHT, FilterType::Triangle);
 
-    let mut webp_buf = Vec::new();
-    let mut cursor = std::io::Cursor::new(&mut webp_buf);
-    if image::DynamicImage::ImageRgb8(resized)
-        .write_to(&mut cursor, image::ImageFormat::WebP)
-        .is_err()
-    {
+    let Some(webp_buf) = crate::images::webp(&image::DynamicImage::ImageRgb8(resized), 60) else {
         return false;
-    }
+    };
 
     if let Some(parent) = dest.parent() {
         let _ = fs::create_dir_all(parent);

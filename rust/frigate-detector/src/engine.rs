@@ -6,11 +6,12 @@ use ort::ep::{self, ArbitrarilyConfigurableExecutionProvider, ExecutionProvider}
 use ort::logging::LogLevel;
 use ort::session::Session;
 use ort::session::builder::{AutoDevicePolicy, GraphOptimizationLevel, SessionBuilder};
-use ort::value::{DynValue, Tensor, TensorElementType, ValueType};
+use ort::value::{DynValue, Tensor, TensorElementType};
 
-use crate::config::{Config, ProviderOptions};
+use crate::config::{Config, InputDType, ProviderOptions};
 use crate::decode::{self, Detections, ModelType, Output};
 use crate::log::{self, Level};
+use crate::tensor;
 use crate::transform::{Input, input_shape, transform};
 use crate::{info, warning};
 
@@ -582,6 +583,7 @@ pub fn load_whisper_session(
 pub struct Engine {
     session: Session,
     input_name: String,
+    input_type: TensorElementType,
     config: Config,
     pub provider: String,
 }
@@ -617,11 +619,13 @@ impl Engine {
             match session {
                 Ok(session) => {
                     release_freed_memory();
-                    let input_name = session
-                        .inputs()
-                        .first()
-                        .map(|input| input.name().to_string())
-                        .ok_or("the model has no inputs")?;
+                    let input = session.inputs().first().ok_or("the model has no inputs")?;
+                    let input_name = match config.model_type {
+                        ModelType::Dfine => "images".to_string(),
+                        _ => input.name().to_string(),
+                    };
+                    let input_type = tensor::input_type(&session, &input_name)
+                        .ok_or("the model's input isn't a tensor")?;
 
                     // the CPU options stand in for each other quietly, but hardware
                     // that was asked for and isn't there is worth knowing about
@@ -643,6 +647,7 @@ impl Engine {
                     return Ok(Self {
                         session,
                         input_name,
+                        input_type,
                         config: config.clone(),
                         provider: provider.detector_label(),
                     });
@@ -669,11 +674,15 @@ impl Engine {
         let shape = input_shape(c.input_tensor, c.width, c.height);
         let fail = |e: ort::Error| e.to_string();
 
-        let tensor: DynValue =
-            match transform(frame, c.input_tensor, c.input_dtype, c.width, c.height) {
-                Input::U8(data) => Tensor::from_array((shape, data)).map_err(fail)?.into_dyn(),
-                Input::F32(data) => Tensor::from_array((shape, data)).map_err(fail)?.into_dyn(),
-            };
+        let shape = shape.to_vec();
+        let input_dtype = match self.input_type {
+            TensorElementType::Uint8 => InputDType::Int,
+            _ => c.input_dtype,
+        };
+        let tensor = match transform(frame, c.input_tensor, input_dtype, c.width, c.height) {
+            Input::U8(data) => tensor::from_u8(self.input_type, shape, data)?,
+            Input::F32(data) => tensor::from_f32(self.input_type, shape, data)?,
+        };
 
         let outputs = if c.model_type == ModelType::Dfine {
             let sizes = Tensor::from_array(([1usize, 2], vec![c.height as i64, c.width as i64]))
@@ -711,30 +720,8 @@ impl Engine {
 }
 
 fn to_output(value: &DynValue) -> Result<Output, String> {
-    let ValueType::Tensor { ty, .. } = value.dtype() else {
-        return Err(format!("unsupported model output {:?}", value.dtype()));
-    };
-
-    fn read<T: ort::value::PrimitiveTensorElementType + Copy>(
-        value: &DynValue,
-        convert: impl Fn(T) -> f32,
-    ) -> Result<Output, String> {
-        let (shape, data) = value.try_extract_tensor::<T>().map_err(|e| e.to_string())?;
-        Ok(Output {
-            shape: shape.iter().map(|&d| d.max(0) as usize).collect(),
-            data: data.iter().copied().map(convert).collect(),
-        })
-    }
-
-    match ty {
-        TensorElementType::Float32 => read::<f32>(value, |v| v),
-        TensorElementType::Float64 => read::<f64>(value, |v| v as f32),
-        TensorElementType::Int64 => read::<i64>(value, |v| v as f32),
-        TensorElementType::Int32 => read::<i32>(value, |v| v as f32),
-        TensorElementType::Uint8 => read::<u8>(value, |v| v as f32),
-        TensorElementType::Int8 => read::<i8>(value, |v| v as f32),
-        other => Err(format!("unsupported model output type {other:?}")),
-    }
+    let (shape, data) = tensor::to_f32(value)?;
+    Ok(Output { shape, data })
 }
 
 #[cfg(test)]
@@ -761,6 +748,29 @@ mod tests {
         assert_eq!(package_library(&root.join("missing")), None);
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Needs ONNX Runtime: skipped unless `ORT_DYLIB_PATH` points to it.
+    #[test]
+    fn half_precision_inputs_and_outputs_are_converted() {
+        if tensor::tests::no_runtime() {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("frigate-f16-{}.onnx", std::process::id()));
+        std::fs::write(&path, tensor::tests::HALF_MODEL).unwrap();
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "path": path, "model_type": "yolo-generic", "width": 2, "height": 2,
+            "input_tensor": "nchw", "input_dtype": "float_denorm", "device": "CPU",
+        }))
+        .unwrap();
+        let env = init_runtime().unwrap();
+        let mut engine = Engine::load(&env, &config).unwrap();
+        assert_eq!(engine.input_type, TensorElementType::Float16);
+        let frame: Vec<u8> = (0..12).collect();
+        let outputs = engine.infer(&frame).unwrap();
+        assert_eq!(outputs[0].shape, [1, 3, 2, 2]);
+        assert_eq!(outputs[0].data[..4], [0.0, 6.0, 12.0, 18.0]);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

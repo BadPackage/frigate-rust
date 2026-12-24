@@ -223,6 +223,7 @@ struct Play {
     timelines: HashMap<Kind, Timeline>,
     playing: bool,
     need_key: bool,
+    first_shown: i64,
 }
 
 struct Record {
@@ -392,6 +393,7 @@ impl Connection {
             timelines: HashMap::new(),
             playing: false,
             need_key: true,
+            first_shown: 0,
         });
 
         Ok((
@@ -589,8 +591,6 @@ impl Play {
             if self.need_key && !frame.key {
                 return Ok(Vec::new());
             }
-
-            self.need_key = false;
         } else if self.need_key && self.tracks.video.is_some() {
             return Ok(Vec::new());
         }
@@ -600,7 +600,20 @@ impl Play {
             .timelines
             .entry(frame.kind)
             .or_insert_with(|| Timeline::new(track.clock_rate))
-            .map(frame);
+            .map(frame)
+            + frame.cts;
+
+        if frame.kind == Kind::Video {
+            if self.need_key {
+                self.need_key = false;
+                self.first_shown = pts;
+            }
+            // shown before the key frame playback starts at, so it can't be decoded
+            if pts < self.first_shown {
+                return Ok(Vec::new());
+            }
+        }
+
         let timestamp = writer.base.wrapping_add(pts as u32);
         let mut out = Vec::with_capacity(frame.data.len() + 64);
 
@@ -1254,6 +1267,7 @@ mod tests {
             timelines: HashMap::new(),
             playing: true,
             need_key: true,
+            first_shown: 0,
         };
 
         let same = play.packetize(&frame(tracks(Codec::H264, Some(Codec::Aac))));
@@ -1263,6 +1277,61 @@ mod tests {
         assert!(play.packetize(&frame(tracks(Codec::H265, None))).is_err());
         play.writers.insert(Kind::Audio, RtpWriter::new(2, 97));
         assert!(play.packetize(&frame(tracks(Codec::H264, None))).is_err());
+    }
+
+    #[tokio::test]
+    async fn b_frames_are_sent_with_the_time_they_are_shown() {
+        let hub = Hub::new(Arc::new(crate::hub::Context::new(
+            tokio::runtime::Handle::current(),
+            "ffmpeg".into(),
+            crate::config::Hwaccel::None,
+            None,
+            None,
+            Duration::from_secs(1),
+        )));
+        let tracks = Arc::new(Tracks {
+            session: 1,
+            video: Some(Track {
+                codec: Codec::H264,
+                clock_rate: 90_000,
+                channels: 1,
+                video: None,
+                audio: None,
+            }),
+            audio: None,
+        });
+        let mut play = Play {
+            sub: hub.set("front", vec![]).subscribe("rtsp"),
+            tracks: tracks.clone(),
+            channels: HashMap::new(),
+            writers: HashMap::from([(Kind::Video, RtpWriter::new(0, 96))]),
+            timelines: HashMap::new(),
+            playing: true,
+            need_key: true,
+            first_shown: 0,
+        };
+        let base = play.writers[&Kind::Video].base;
+        let mut sent = |pts, cts, key| {
+            let packet = play
+                .packetize(&Frame {
+                    tracks: tracks.clone(),
+                    kind: Kind::Video,
+                    pts,
+                    cts,
+                    key,
+                    data: Bytes::from_static(&[0, 0, 0, 2, 0x65, 1]),
+                    wall: 0.0,
+                })
+                .unwrap();
+            let time = packet.get(8..12)?;
+            Some(u32::from_be_bytes(time.try_into().unwrap()).wrapping_sub(base))
+        };
+
+        assert_eq!(sent(12_000, 0, true), Some(0));
+        // it belongs before the key frame, so it can't be decoded
+        assert_eq!(sent(12_001, -3001, false), None);
+        assert_eq!(sent(18_000, 0, false), Some(6000));
+        assert_eq!(sent(18_001, -3001, false), Some(3000));
     }
 
     #[tokio::test]

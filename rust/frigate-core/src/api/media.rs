@@ -123,16 +123,15 @@ fn encode_image(
             Ok((buf.into_inner(), "image/png"))
         }
         "webp" => {
-            img.write_to(&mut buf, ImageFormat::WebP)
-                .map_err(|e| e.to_string())?;
-            Ok((buf.into_inner(), "image/webp"))
+            let webp = crate::images::webp(img, quality).ok_or("webp encode failed")?;
+            Ok((webp, "image/webp"))
         }
         other => Err(format!("Unsupported image extension: {other}")),
     }
 }
 
 /// Never enlarges, so a request cannot ask for an arbitrarily large image.
-fn shrink_to_height(img: DynamicImage, height: Option<u32>) -> DynamicImage {
+pub(super) fn shrink_to_height(img: DynamicImage, height: Option<u32>) -> DynamicImage {
     let (width, full) = img.dimensions();
     match height.filter(|h| (1..full).contains(h)) {
         Some(h) => {
@@ -503,6 +502,25 @@ fn snapshot_response(
     resp
 }
 
+/// The whole frame a snapshot was taken from.
+pub(super) fn snapshot_jpeg(
+    state: &ApiState,
+    headers: &HeaderMap,
+    event_id: &str,
+    height: u32,
+) -> Response {
+    let query = SnapshotQuery {
+        height: Some(height),
+        quality: Some(85),
+        ..SnapshotQuery::default()
+    };
+    event_snapshot_blocking(state, headers, event_id, query)
+}
+
+pub(super) fn thumbnail_jpeg(state: &ApiState, headers: &HeaderMap, event_id: &str) -> Response {
+    event_thumbnail_blocking(state, headers, event_id, "jpg", 0, "ios")
+}
+
 async fn event_snapshot(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -689,13 +707,12 @@ async fn event_snapshot_clean(
     let webp_bytes = if let Ok(b) = std::fs::read(&webp_path) {
         b
     } else if let Ok(png_b) = std::fs::read(&png_path) {
-        match image::load_from_memory(&png_b).and_then(|img| {
-            let mut buf = Cursor::new(Vec::new());
-            img.write_to(&mut buf, ImageFormat::WebP)?;
-            Ok(buf.into_inner())
-        }) {
-            Ok(b) => b,
-            Err(_) => {
+        match image::load_from_memory(&png_b)
+            .ok()
+            .and_then(|img| crate::images::webp(&img, 60))
+        {
+            Some(b) => b,
+            None => {
                 return json_error(StatusCode::BAD_REQUEST, "Failed to decode clean snapshot");
             }
         }

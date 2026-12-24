@@ -1146,6 +1146,10 @@ impl LprProcessor {
         }
     }
 
+    pub fn config(&self) -> &LprConfig {
+        &self.config
+    }
+
     pub fn update_config(&mut self, config: LprConfig) {
         self.config = config;
         if self.config.enabled
@@ -1433,51 +1437,11 @@ impl LprProcessor {
         let Some(best) = cluster_representative(&track.observations, 0.85) else {
             return;
         };
-        let (best_plate, best_score) = (best.plate.clone(), best.score);
-
-        if !passes_plate_filters(
-            &best_plate,
-            self.config.min_plate_length,
-            self.config.format.as_deref(),
-        ) {
+        let (best, name) = (best.clone(), best.plate.clone());
+        if !publish_plate(&self.config, cam_cfg, ipc, &resolved_id, &best, plate_box) {
             return;
         }
-        track.rep_plate = best_plate.clone();
-
-        let known = match_known_plate(
-            &best_plate,
-            &self.config.known_plates,
-            self.config.match_distance,
-        );
-
-        if let Some(known_label) = &known {
-            ipc.publish_event_metadata("sub_label", json!([resolved_id, known_label, best_score]));
-        }
-        let _ = ipc.send_comms(
-            "tracked_object_update",
-            Value::String(
-                json!({
-                    "type": "lpr",
-                    "id": resolved_id,
-                    "camera": cam_cfg.name,
-                    "timestamp": now,
-                    "name": known,
-                    "plate": best_plate,
-                    "score": best_score,
-                    "plate_box": plate_box,
-                })
-                .to_string(),
-            ),
-        );
-        ipc.publish_event_metadata(
-            "attribute",
-            json!([
-                resolved_id,
-                "recognized_license_plate",
-                best_plate,
-                best_score
-            ]),
-        );
+        track.rep_plate = name;
 
         if dedicated
             && !cam_cfg.objects_track.iter().any(|l| l == "license_plate")
@@ -1954,6 +1918,40 @@ fn worth_reading(obj_data: &Value, cam_cfg: &CameraMaintainerConfig) -> bool {
     still as f64 / cam_cfg.detect_fps.max(1.0) <= STATIONARY_SCAN_SECONDS
 }
 
+/// Returns false, publishing nothing, for a plate the filters leave out.
+pub(super) fn publish_plate(
+    config: &LprConfig,
+    camera: &CameraMaintainerConfig,
+    ipc: &MaintainerIpc,
+    id: &str,
+    PlateObservation { plate, score }: &PlateObservation,
+    plate_box: [i32; 4],
+) -> bool {
+    if !passes_plate_filters(plate, config.min_plate_length, config.format.as_deref()) {
+        return false;
+    }
+    let known = match_known_plate(plate, &config.known_plates, config.match_distance);
+    if let Some(name) = &known {
+        ipc.publish_event_metadata("sub_label", json!([id, name, score]));
+    }
+    let update = json!({
+        "type": "lpr",
+        "id": id,
+        "camera": camera.name,
+        "timestamp": now_unix_secs(),
+        "name": known,
+        "plate": plate,
+        "score": score,
+        "plate_box": plate_box,
+    });
+    let _ = ipc.send_comms("tracked_object_update", Value::String(update.to_string()));
+    ipc.publish_event_metadata(
+        "attribute",
+        json!([id, "recognized_license_plate", plate, score]),
+    );
+    true
+}
+
 fn best_plate_attribute(obj_data: &Value) -> Option<[i32; 4]> {
     let score = |a: &&Value| a["score"].as_f64().unwrap_or(0.0);
     obj_data["current_attributes"]
@@ -1964,11 +1962,11 @@ fn best_plate_attribute(obj_data: &Value) -> Option<[i32; 4]> {
         .and_then(|a| parse_box(a.get("box")))
 }
 
-fn box_area(b: [i32; 4]) -> i64 {
+pub(super) fn box_area(b: [i32; 4]) -> i64 {
     i64::from((b[2] - b[0]).max(0)) * i64::from((b[3] - b[1]).max(0))
 }
 
-fn doubled(image: &Image) -> Image {
+pub(super) fn doubled(image: &Image) -> Image {
     resize(
         image,
         image.width * 2,

@@ -1241,6 +1241,7 @@ dependencies = [
  "hmac",
  "http",
  "image",
+ "image-webp",
  "jiff 1.1.1",
  "libc",
  "libloading 0.9.1",
@@ -1273,7 +1274,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "frigate-whisper",
+ "half",
  "image",
+ "image-webp",
  "libc",
  "memmap2",
  "ort",
@@ -2424,6 +2427,7 @@ version = "2.0.0-rc.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
 dependencies = [
+ "half",
  "libloading 0.9.1",
  "ndarray",
  "ort-sys",

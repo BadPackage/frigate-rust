@@ -2,7 +2,7 @@
 //!
 //! Connects to Frigate's existing ZMQ endpoints using pure JSON framing:
 //! - `ipc:///tmp/cache/proxy_sub` (SUB): `event/update`, `event/finalized`,
-//!   `recordings/saved`, `detection/video`
+//!   `detection/video`
 //! - `ipc:///tmp/cache/proxy_pub` (PUB): `event_metadata/*`, `detection/classification_state`
 //! - `ipc:///tmp/cache/comms` (REQ): `InterProcessCommunicator` requests
 //! - `ipc:///tmp/cache/embeddings` (REP): `EmbeddingsResponder` requests from `EmbeddingsContext`
@@ -74,12 +74,7 @@ impl MaintainerIpc {
         proxy_sub
             .connect(proxy_sub_ep)
             .map_err(|e| format!("zmq connect {proxy_sub_ep}: {e}"))?;
-        for topic in [
-            "event/update",
-            "event/finalized",
-            "recordings/saved",
-            "detection/video",
-        ] {
+        for topic in ["event/update", "event/finalized", "detection/video"] {
             proxy_sub
                 .set_subscribe(topic.as_bytes())
                 .map_err(|e| format!("zmq subscribe {topic}: {e}"))?;

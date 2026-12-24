@@ -2,16 +2,16 @@ use std::path::Path;
 
 use ort::environment::Environment;
 use ort::session::{Session, SessionInputs};
-use ort::value::{DynValue, Tensor};
+use ort::value::{DynValue, TensorElementType};
 
 use super::protocol::TensorSpec;
 use super::store::{LoadedSession, SessionBackend};
 use super::tensor::{
-    NativeInput, NativeOutput, bytes_to_ort_tensor, ort_value_to_bytes, ort_value_to_native_f32,
-    outlet_meta,
+    NativeInput, NativeOutput, bytes_to_ort_tensor, ort_value_to_bytes, outlet_meta,
 };
 use crate::config::ProviderOptions;
 use crate::engine::load_enrichment_session;
+use crate::tensor::{from_f32, from_i64, input_type, to_f32};
 
 pub(super) struct OrtBackend {
     pub(super) env: Environment,
@@ -81,19 +81,18 @@ impl SessionBackend<Session> for OrtBackend {
         session: &mut Session,
         inputs: Vec<NativeInput>,
     ) -> Result<Vec<NativeOutput>, String> {
-        let fail = |e: ort::Error| e.to_string();
         let mut ort_inputs: Vec<(String, DynValue)> = Vec::with_capacity(inputs.len());
 
         for input in inputs {
             let (name, tensor) = match input {
-                NativeInput::F32 { name, shape, data } => (
-                    name,
-                    Tensor::from_array((shape, data)).map_err(fail)?.into_dyn(),
-                ),
-                NativeInput::I64 { name, shape, data } => (
-                    name,
-                    Tensor::from_array((shape, data)).map_err(fail)?.into_dyn(),
-                ),
+                NativeInput::F32 { name, shape, data } => {
+                    let ty = input_type(session, &name).unwrap_or(TensorElementType::Float32);
+                    (name, from_f32(ty, shape, data)?)
+                }
+                NativeInput::I64 { name, shape, data } => {
+                    let ty = input_type(session, &name).unwrap_or(TensorElementType::Int64);
+                    (name, from_i64(ty, shape, data)?)
+                }
             };
             ort_inputs.push((name, tensor));
         }
@@ -104,7 +103,52 @@ impl SessionBackend<Session> for OrtBackend {
 
         outputs
             .iter()
-            .map(|(name, value)| ort_value_to_native_f32(name, &value))
+            .map(|(name, value)| {
+                let (shape, data) = to_f32(&value).map_err(|e| format!("{name}: {e}"))?;
+                Ok(NativeOutput {
+                    name: name.to_string(),
+                    shape,
+                    data,
+                })
+            })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tensor::tests::{HALF_MODEL, no_runtime};
+
+    /// Needs ONNX Runtime: skipped unless `ORT_DYLIB_PATH` points to it.
+    #[test]
+    fn half_precision_enrichment_models_run() {
+        if no_runtime() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("frigate-enrich-f16-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("model.onnx");
+        std::fs::write(&path, HALF_MODEL).unwrap();
+        let backend = OrtBackend {
+            env: crate::engine::init_runtime().unwrap(),
+            options: ProviderOptions {
+                cache_dir: dir.clone(),
+                tensorrt_fp16: false,
+                migraphx_library: None,
+            },
+        };
+        let mut loaded = backend.load(&path, "CPU", "face").unwrap();
+        assert_eq!(loaded.inputs[0].dtype, "f16");
+        let input = NativeInput::F32 {
+            name: "x".to_string(),
+            shape: vec![1, 3, 2, 2],
+            data: (0..12).map(|v| v as f32 / 4.0).collect(),
+        };
+        let outputs = backend.run_native(&mut loaded.session, vec![input]);
+        let output = &outputs.unwrap()[0];
+        assert_eq!(output.shape, [1, 3, 2, 2]);
+        assert_eq!(output.data[..4], [0.0, 0.5, 1.0, 1.5]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

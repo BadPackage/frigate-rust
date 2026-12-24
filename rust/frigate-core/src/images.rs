@@ -73,6 +73,27 @@ pub fn jpeg(image: &DynamicImage, quality: u8) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// `quality` is libwebp's, turned into the encoder's for the same quantizer.
+pub fn webp(image: &DynamicImage, quality: u8) -> Option<Vec<u8>> {
+    let q = f64::from(quality.min(100)) / 100.0;
+    let linear = if q < 0.75 {
+        q * 2.0 / 3.0
+    } else {
+        2.0 * q - 1.0
+    };
+    let mut params = image_webp::EncoderParams::default();
+    params.use_lossy = true;
+    params.lossy_quality = (linear.cbrt() * 100.0).round() as u8;
+    let rgb = image.to_rgb8();
+    let mut out = Vec::new();
+    let mut encoder = image_webp::WebPEncoder::new(&mut out);
+    encoder.set_params(params);
+    encoder
+        .encode(&rgb, rgb.width(), rgb.height(), image_webp::ColorType::Rgb8)
+        .ok()?;
+    Some(out)
+}
+
 /// `image` as JPEG, which it may be already.
 pub fn to_jpeg(image: Vec<u8>) -> Option<Vec<u8>> {
     if image.starts_with(&[0xff, 0xd8]) {

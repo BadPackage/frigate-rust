@@ -21,7 +21,7 @@ use crate::db::CoreDb;
 use crate::examples;
 
 use super::auth::{require_full_camera_access, require_role};
-use super::state::{ApiState, json_error, json_ok, unavailable};
+use super::state::{ApiState, json_error, json_ok};
 
 pub fn router() -> Router<ApiState> {
     Router::new()
@@ -451,14 +451,13 @@ async fn rename_face(
 
 #[derive(Deserialize)]
 struct LprReprocessQuery {
-    #[allow(dead_code)]
     event_id: String,
 }
 
 async fn reprocess_plate(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    Query(_): Query<LprReprocessQuery>,
+    Query(q): Query<LprReprocessQuery>,
 ) -> Response {
     let cfg = state.cfg();
     if let Err(resp) = require_role(&headers, &cfg, &["admin"]) {
@@ -467,7 +466,61 @@ async fn reprocess_plate(
     if !cfg.lpr_enabled {
         return json_error(StatusCode::BAD_REQUEST, "LPR is not enabled.");
     }
-    unavailable("Reprocessing license plates")
+    tokio::task::spawn_blocking(move || request_plate(&state, &q.event_id))
+        .await
+        .unwrap_or_else(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+fn request_plate(state: &ApiState, event_id: &str) -> Response {
+    let db = match state.db() {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let found = db.query(|conn| {
+        conn.query_row(
+            "SELECT id, camera, label, start_time, data, EXISTS (
+                 SELECT 1 FROM recordings r
+                 WHERE r.camera = event.camera AND r.end_time >= event.start_time
+                   AND r.start_time <= COALESCE(event.end_time, event.start_time)
+             ) FROM event WHERE id = ?1",
+            params![event_id],
+            |r| {
+                let data: Option<String> = r.get(4)?;
+                let data = data.and_then(|d| serde_json::from_str::<Value>(&d).ok());
+                let event = json!({
+                    "id": r.get::<_, String>(0)?,
+                    "camera": r.get::<_, String>(1)?,
+                    "label": r.get::<_, String>(2)?,
+                    "start_time": r.get::<_, f64>(3)?,
+                    "data": data,
+                });
+                Ok((event, r.get::<_, bool>(5)?))
+            },
+        )
+    });
+    let Ok((event, recorded)) = found else {
+        return json_error(StatusCode::NOT_FOUND, format!("Event {event_id} not found"));
+    };
+    if !recorded {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            format!("There is no recording of event {event_id}"),
+        );
+    }
+    let reply = state
+        .embeddings
+        .request("reprocess_plate", json!({ "event": event }));
+    match reply.as_ref().map(|r| r.as_str().unwrap_or_default()) {
+        Ok("started") => json_ok("Successfully requested reprocessing of license plate."),
+        Ok("in_progress") => json_error(
+            StatusCode::CONFLICT,
+            "Another license plate is being read. Try again later.",
+        ),
+        _ => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to reprocess the license plate.",
+        ),
+    }
 }
 
 async fn reindex_embeddings(State(state): State<ApiState>, headers: HeaderMap) -> Response {

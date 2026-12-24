@@ -11,6 +11,8 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::db::CoreDb;
+
 use super::app::resolve_timezone;
 use super::auth::{
     get_allowed_cameras_for_filter, random_hex, require_authenticated, require_camera_access,
@@ -50,7 +52,7 @@ pub fn router() -> Router<ApiState> {
 }
 
 #[derive(Deserialize)]
-struct EventsQuery {
+pub(super) struct EventsQuery {
     #[serde(default = "default_all")]
     camera: String,
     #[serde(default = "default_all")]
@@ -58,23 +60,23 @@ struct EventsQuery {
     #[serde(default = "default_all")]
     label: String,
     #[serde(default = "default_all")]
-    labels: String,
+    pub(super) labels: String,
     #[serde(default = "default_all")]
     sub_label: String,
     #[serde(default = "default_all")]
-    sub_labels: String,
+    pub(super) sub_labels: String,
     #[serde(default = "default_all")]
-    attributes: String,
+    pub(super) attributes: String,
     #[serde(default = "default_all")]
     zone: String,
     #[serde(default = "default_all")]
-    zones: String,
+    pub(super) zones: String,
     #[serde(default = "default_event_limit")]
-    limit: i64,
+    pub(super) limit: i64,
     #[serde(default)]
     offset: i64,
-    after: Option<f64>,
-    before: Option<f64>,
+    pub(super) after: Option<f64>,
+    pub(super) before: Option<f64>,
     #[serde(default = "default_time_range")]
     time_range: String,
     #[serde(default = "default_utc")]
@@ -94,6 +96,13 @@ struct EventsQuery {
     recognized_license_plate: String,
     event_id: Option<String>,
     sort: Option<String>,
+}
+
+impl EventsQuery {
+    pub(super) fn unfiltered(limit: i64) -> Self {
+        serde_json::from_value(json!({ "limit": limit, "include_thumbnails": 0 }))
+            .expect("every field has a default")
+    }
 }
 
 fn default_all() -> String {
@@ -317,7 +326,16 @@ async fn get_events(
         Ok(d) => d,
         Err(r) => return r,
     };
+    Json(query_events(&db, &q, &cams, None)).into_response()
+}
 
+/// Events of `cams` that match, of the given `ids` only if there are any.
+pub(super) fn query_events(
+    db: &CoreDb,
+    q: &EventsQuery,
+    cams: &[String],
+    ids: Option<&[String]>,
+) -> Vec<Value> {
     let lbl_raw = if q.labels != "all" {
         &q.labels
     } else {
@@ -382,8 +400,12 @@ async fn get_events(
 
         let ph = vec!["?"; cams.len()].join(",");
         clauses.push(format!("camera IN ({ph})"));
-        for c in &cams {
+        for c in cams {
             vals.push(rusqlite::types::Value::Text(c.clone()));
+        }
+        if let Some(ids) = ids {
+            clauses.push("id IN (SELECT value FROM json_each(?))".to_string());
+            vals.push(rusqlite::types::Value::Text(json!(ids).to_string()));
         }
         if let Some(ref lbls) = labels_filter
             && !lbls.is_empty()
@@ -505,7 +527,7 @@ async fn get_events(
         Ok(out)
     });
 
-    Json(res.unwrap_or_default()).into_response()
+    res.unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -755,6 +777,18 @@ impl DistanceStats {
         }
     }
 
+    fn deviation(&self) -> Option<f64> {
+        (self.count >= 2.0 && self.m2 > 0.0).then(|| (self.m2 / (self.count - 1.0)).sqrt())
+    }
+
+    /// Without enough searches to compare with, the cosine distance decides.
+    fn score(&self, distance: f64) -> f64 {
+        match self.deviation() {
+            Some(deviation) => 1.0 / (1.0 + ((distance - self.mean) / deviation).exp()),
+            None => (1.0 - distance / 2.0).clamp(0.0, 1.0),
+        }
+    }
+
     fn normalize(&mut self, hits: &mut [(String, f64)], record: bool) {
         if record {
             for (_, distance) in hits.iter() {
@@ -764,10 +798,9 @@ impl DistanceStats {
                 self.m2 += delta * (distance - self.mean);
             }
         }
-        if self.count < 2.0 || self.m2 <= 0.0 {
+        let Some(deviation) = self.deviation() else {
             return;
-        }
-        let deviation = (self.m2 / (self.count - 1.0)).sqrt();
+        };
         for (_, distance) in hits {
             *distance = (*distance - self.mean) / deviation;
         }
@@ -776,6 +809,28 @@ impl DistanceStats {
 
 static SEARCH_STATS: std::sync::Mutex<(DistanceStats, DistanceStats)> =
     std::sync::Mutex::new((DistanceStats::new(), DistanceStats::new()));
+
+const VISUAL_WEIGHT: f64 = 0.65;
+
+/// How alike each hit is, from 0 to 1. A hit in one list only keeps that score.
+pub(super) fn similarity_scores(
+    visual: Vec<(String, f64)>,
+    described: Vec<(String, f64)>,
+) -> HashMap<String, f64> {
+    let stats = SEARCH_STATS.lock().unwrap();
+    let mut scores: HashMap<String, f64> = visual
+        .into_iter()
+        .map(|(id, distance)| (id, stats.0.score(distance)))
+        .collect();
+    for (id, distance) in described {
+        let score = stats.1.score(distance);
+        scores
+            .entry(id)
+            .and_modify(|visual| *visual = *visual * VISUAL_WEIGHT + score * (1.0 - VISUAL_WEIGHT))
+            .or_insert(score);
+    }
+    scores
+}
 
 async fn search_events(
     State(state): State<ApiState>,
