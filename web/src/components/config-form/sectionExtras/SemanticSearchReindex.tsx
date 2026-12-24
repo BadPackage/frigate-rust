@@ -1,5 +1,5 @@
 import { useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Trans, useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -22,7 +22,7 @@ export default function SemanticSearchReindex() {
   const onReindex = async () => {
     setIsLoading(true);
     try {
-      const res = await axios.put("/reindex");
+      const res = await apiClient.put("/reindex");
       if (res.status === 202) {
         toast.success(t("enrichments.semanticSearch.reindexNow.success"), {
           position: "top-center",

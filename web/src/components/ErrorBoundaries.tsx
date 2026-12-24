@@ -11,13 +11,14 @@
 import {
   Component,
   Suspense,
+  useEffect,
   type ComponentType,
   type ErrorInfo,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { toast } from "sonner";
 import { FaExclamationTriangle } from "react-icons/fa";
 import { LuCopy, LuRefreshCw } from "react-icons/lu";
@@ -83,6 +84,27 @@ function reloadPage() {
   window.location.reload();
 }
 
+// Share the reload guard across chunks to prevent a loop if several fail.
+function retryStalePage() {
+  if (!navigator.onLine) {
+    return;
+  }
+
+  const key = "frigate:lastAssetReload";
+  const now = Date.now();
+  try {
+    if (now - Number(sessionStorage.getItem(key)) < 60_000) {
+      return;
+    }
+    sessionStorage.setItem(key, String(now));
+  } catch {
+    // Without a persistent guard, leave recovery to the manual reload button.
+    return;
+  }
+
+  reloadPage();
+}
+
 function PagePanel({ failure }: PanelProps) {
   const { t } = useTranslation(["common"]);
 
@@ -91,6 +113,12 @@ function PagePanel({ failure }: PanelProps) {
   const stats = useAutoFrigateStats();
 
   const stale = isStaleAsset(failure);
+
+  useEffect(() => {
+    if (stale) {
+      retryStalePage();
+    }
+  }, [stale]);
 
   const onCopy = async () => {
     // copy() falls back to a prompt and resolves false when the clipboard is

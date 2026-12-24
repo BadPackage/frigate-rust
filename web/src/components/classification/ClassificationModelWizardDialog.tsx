@@ -14,7 +14,7 @@ import Step3ChooseExamples, {
   Step3FormData,
 } from "./wizard/Step3ChooseExamples";
 import { cn } from "@/lib/utils";
-import axios from "axios";
+import apiClient from "@/api/client";
 
 const OBJECT_STEPS = [
   "wizard.steps.nameAndDefine",
@@ -124,7 +124,7 @@ export default function ClassificationModelWizardDialog({
     // Clean up any generated training images if we're cancelling from Step 3
     if (wizardState.step1Data && wizardState.step3Data?.examplesGenerated) {
       try {
-        await axios.delete(
+        await apiClient.delete(
           `/classification/${wizardState.step1Data.modelName}`,
         );
       } catch {

@@ -28,7 +28,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useNavigate } from "react-router-dom";
 import SummaryTimeline from "@/components/timeline/SummaryTimeline";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import IconPicker, { IconElement } from "@/components/icons/IconPicker";
 import { useTimelineZoom } from "@/hooks/use-timeline-zoom";
 import ObjectPathPlotter from "@/components/overlay/detail/ObjectPathPlotter";

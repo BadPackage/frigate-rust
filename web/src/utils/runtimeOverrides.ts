@@ -1,7 +1,5 @@
-import get from "lodash/get";
-import isEqual from "lodash/isEqual";
-import set from "lodash/set";
-import cloneDeep from "lodash/cloneDeep";
+import { getPath, setPath } from "@/utils/configData";
+import { isEqual } from "@/utils/isEqual";
 import type { CameraConfig } from "@/types/frigateConfig";
 import type {
   ConditionalMessage,
@@ -46,13 +44,16 @@ export function getConfiguredFieldValue(
 ): unknown {
   if (!cameraConfig) return undefined;
 
-  const inConfig = get(cameraConfig, `${sectionPath}.${fieldPath}_in_config`);
+  const inConfig = getPath(
+    cameraConfig,
+    `${sectionPath}.${fieldPath}_in_config`,
+  );
   if (inConfig !== undefined && inConfig !== null) {
     return inConfig;
   }
 
   const base = cameraConfig.base_config?.[sectionPath];
-  return base !== undefined ? get(base, fieldPath) : undefined;
+  return base !== undefined ? getPath(base, fieldPath) : undefined;
 }
 
 export type RuntimeOverride = {
@@ -83,7 +84,7 @@ export function getRuntimeOverride(
   );
   if (configured === undefined) return undefined;
 
-  const runtime = get(cameraConfig, `${sectionPath}.${fieldPath}`);
+  const runtime = getPath(cameraConfig, `${sectionPath}.${fieldPath}`);
   if (runtime === undefined || isEqual(configured, runtime)) return undefined;
 
   return { configured, runtime };
@@ -122,9 +123,9 @@ export function applyConfiguredToggles(
     if (!override) continue;
 
     if (result === sectionValue) {
-      result = cloneDeep(sectionValue);
+      result = structuredClone(sectionValue);
     }
-    set(result as object, field, override.configured);
+    setPath(result as object, field, override.configured);
   }
 
   return result;

@@ -39,6 +39,11 @@ export const DetectorCpuThreshold = {
 } as Threshold;
 
 export const DetectorMemThreshold = {
+  warning: 50,
+  error: 80,
+} as Threshold;
+
+export const ProcessMemThreshold = {
   warning: 20,
   error: 50,
 } as Threshold;

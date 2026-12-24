@@ -10,7 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useMemo, useState } from "react";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 

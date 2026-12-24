@@ -27,9 +27,9 @@ import {
 import { getEndOfDayTimestamp } from "@/utils/dateUtil";
 import { GeneralFilterContent } from "../filter/ReviewFilterGroup";
 import { toast } from "sonner";
-import axios, { AxiosError } from "axios";
+import apiClient, { ApiError } from "@/api/client";
 import SaveExportOverlay from "./SaveExportOverlay";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { ExportStreamSelection, StartExportResponse } from "@/types/export";
@@ -203,7 +203,7 @@ export default function MobileReviewSettingsDrawer({
       let exportCaseId: string | undefined = selectedCaseId;
 
       if (selectedCaseId === "new" && singleNewCaseName.trim().length > 0) {
-        const caseResp = await axios.post("cases", {
+        const caseResp = await apiClient.post<{ id: string }>("cases", {
           name: singleNewCaseName.trim(),
           description: singleNewCaseDescription.trim() || undefined,
         });
@@ -212,7 +212,7 @@ export default function MobileReviewSettingsDrawer({
         exportCaseId = undefined;
       }
 
-      await axios.post<StartExportResponse>(
+      await apiClient.post<StartExportResponse>(
         `export/${camera}/start/${Math.round(range.after)}/end/${Math.round(range.before)}`,
         {
           source: "recordings",
@@ -300,7 +300,7 @@ export default function MobileReviewSettingsDrawer({
     setIsDebugReplayStarting(true);
 
     try {
-      const response = await axios.post("debug_replay/start", {
+      const response = await apiClient.post("debug_replay/start", {
         camera: camera,
         start_time: debugReplayRange.after,
         end_time: debugReplayRange.before,
@@ -313,16 +313,16 @@ export default function MobileReviewSettingsDrawer({
         navigate("/replay");
       }
     } catch (error) {
-      const axiosError = error as AxiosError<{
+      const apiError = error as ApiError<{
         message?: string;
         detail?: string;
       }>;
       const errorMessage =
-        axiosError.response?.data?.message ||
-        axiosError.response?.data?.detail ||
+        apiError.response?.data?.message ||
+        apiError.response?.data?.detail ||
         "Unknown error";
 
-      if (axiosError.response?.status === 409) {
+      if (apiError.response?.status === 409) {
         toast.error(t("dialog.toast.alreadyActive", { ns: "views/replay" }), {
           position: "top-center",
         });

@@ -15,7 +15,6 @@ import {
 } from "@/utils/heicUtil";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useDropzone } from "react-dropzone";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { LuUpload, LuX } from "react-icons/lu";
@@ -112,51 +111,24 @@ export default function ImageEntry({
     [form, t],
   );
 
-  const onDrop = useCallback(
-    (acceptedFiles: File[]) => {
-      if (acceptedFiles.length > 0) {
-        selectFile(acceptedFiles[0]);
-      }
-    },
-    [selectFile],
-  );
-
-  const { getRootProps, getInputProps, isDragActive, isDragReject } =
-    useDropzone({
-      onDrop,
-      maxSize,
-      accept,
-      multiple: false,
-      disabled: converting,
-    });
-
-  const handlePaste = useCallback(
-    (event: React.ClipboardEvent<HTMLDivElement>) => {
-      event.preventDefault();
-
-      if (converting) {
-        return;
-      }
-
-      const clipboardItems = Array.from(event.clipboardData.items);
-      for (const item of clipboardItems) {
-        if (item.type.startsWith("image/")) {
-          const blob = item.getAsFile();
-          if (blob && blob.size <= maxSize) {
-            const mimeType = blob.type.split("/")[1];
-            const extension = `.${mimeType}`;
-            if (accept["image/*"].includes(extension)) {
-              const fileName = blob.name || `pasted-image.${mimeType}`;
-              const file = new File([blob], fileName, { type: blob.type });
-              selectFile(file);
-              return; // Take the first valid image
-            }
-          }
-        }
-      }
-    },
-    [converting, maxSize, accept, selectFile],
-  );
+  const [drag, setDrag] = useState<"idle" | "active" | "reject">("idle");
+  const selectImage = (files: FileList) => {
+    if (converting || !files.length) return;
+    const file = files[0];
+    if (
+      files.length !== 1 ||
+      file.size > maxSize ||
+      (!isHeicFile(file) &&
+        (!file.type.startsWith("image/") ||
+          !accept["image/*"].includes(`.${file.type.split("/")[1]}`)))
+    ) {
+      form.setError("file", {
+        message: t("imageEntry.validation.selectImage"),
+      });
+      return;
+    }
+    void selectFile(file);
+  };
 
   const onSubmit = useCallback(
     (data: z.infer<typeof formSchema>) => {
@@ -187,23 +159,61 @@ export default function ImageEntry({
               <FormControl>
                 <div
                   className="w-full"
-                  onPaste={handlePaste}
+                  onPaste={(event) => {
+                    event.preventDefault();
+                    selectImage(event.clipboardData.files);
+                  }}
                   tabIndex={0}
                   ref={dropzoneRef}
                 >
                   {!preview ? (
                     <div
-                      {...getRootProps()}
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        if (converting) return;
+                        const items = Array.from(event.dataTransfer.items);
+                        setDrag(
+                          items.length !== 1 ||
+                            items.some(
+                              (item) =>
+                                item.kind !== "file" ||
+                                (item.type !== "" &&
+                                  !item.type.startsWith("image/")),
+                            )
+                            ? "reject"
+                            : "active",
+                        );
+                      }}
+                      onDragLeave={() => {
+                        setDrag("idle");
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        setDrag("idle");
+                        selectImage(event.dataTransfer.files);
+                      }}
                       className={cn(
-                        "flex h-40 flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 transition-colors",
-                        isDragActive && "border-primary bg-primary/5",
-                        isDragReject && "border-destructive bg-destructive/5",
+                        "relative flex h-40 flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 transition-colors focus-within:ring-2",
+                        drag === "active" && "border-primary bg-primary/5",
+                        drag === "reject" &&
+                          "border-destructive bg-destructive/5",
                         converting
                           ? "cursor-wait"
                           : "cursor-pointer hover:border-primary hover:bg-primary/5",
                       )}
                     >
-                      <input {...getInputProps()} />
+                      <input
+                        className="absolute inset-0 size-full cursor-pointer opacity-0 disabled:cursor-wait"
+                        aria-label={t("imageEntry.dropInstructions")}
+                        type="file"
+                        disabled={converting}
+                        accept={accept["image/*"].join(",")}
+                        onChange={(event) => {
+                          if (event.target.files)
+                            selectImage(event.target.files);
+                          event.target.value = "";
+                        }}
+                      />
                       {converting ? (
                         <>
                           <ActivityIndicator className="mb-2" />
@@ -215,7 +225,7 @@ export default function ImageEntry({
                         <>
                           <LuUpload className="mb-2 h-10 w-10 text-muted-foreground" />
                           <p className="text-center text-sm text-muted-foreground">
-                            {isDragActive
+                            {drag === "active"
                               ? t("imageEntry.dropActive")
                               : t("imageEntry.dropInstructions")}
                           </p>

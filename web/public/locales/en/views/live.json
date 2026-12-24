@@ -1,4 +1,14 @@
 {
+  "dashboard": {
+    "recent": "Alerts in the last hour",
+    "grid": "Grid view",
+    "list": "List view",
+    "edit": "Edit layout",
+    "activity": "Activity",
+    "all": "All",
+    "quiet": "Nothing happened in the last 24 hours",
+    "openTimeline": "Open review timeline"
+  },
   "documentTitle": {
     "default": "Live - Frigate",
     "withCamera": "{{camera}} - Live - Frigate"
@@ -10,8 +20,13 @@
     "requiresWebRTC": "Two-way talk requires WebRTC, which is unavailable",
     "error": {
       "microphone": "Two-way talk could not access your microphone",
-      "refused": "Two-way talk failed to start. See the browser console for details."
+      "refused": "Two-way talk failed to start. See the browser console for details.",
+      "disconnected": "Two-way talk disconnected"
     }
+  },
+  "personTracking": {
+    "enable": "Show person tracking",
+    "disable": "Hide person tracking"
   },
   "cameraAudio": {
     "enable": "Enable Camera Audio",

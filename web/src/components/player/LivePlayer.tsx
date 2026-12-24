@@ -38,6 +38,10 @@ import { ImageShadowOverlay } from "../overlay/ImageShadowOverlay";
 import { getTranslatedLabel } from "@/utils/i18n";
 import { formatList } from "@/utils/stringUtil";
 
+const RETRY_BASE_MS = 15000;
+const RETRY_MAX_MS = 300000;
+const RETRY_RESET_MS = 30000;
+
 type LivePlayerProps = {
   cameraRef?: (ref: HTMLDivElement | null) => void;
   containerRef?: React.MutableRefObject<HTMLDivElement | null>;
@@ -67,6 +71,8 @@ type LivePlayerProps = {
   onLiveAspectChange?: (aspectRatio: number | undefined) => void;
   // whether the stream is playing, as opposed to loading or showing a still
   onLiveReadyChange?: (ready: boolean) => void;
+  // drawn over the picture itself, without any bars around it
+  pictureOverlay?: React.ReactNode;
 };
 
 export default function LivePlayer({
@@ -97,6 +103,7 @@ export default function LivePlayer({
   onResetLiveMode,
   onLiveAspectChange,
   onLiveReadyChange,
+  pictureOverlay,
 }: LivePlayerProps) {
   const { t } = useTranslation(["components/player"]);
 
@@ -283,23 +290,43 @@ export default function LivePlayer({
     setSwitchFrame(undefined);
   }, []);
 
-  // Give a previously working WebRTC stream one more chance after a
-  // longer outage. A failed cold start must not loop through the fallback.
-  const retryStream = useRef<string | undefined>(undefined);
+  const retry = useRef<
+    { stream: string; from: LivePlayerMode; attempts: number } | undefined
+  >(undefined);
+  const handlePlayerError = (error: LivePlayerError) => {
+    // Keep retrying the original mode even if the fallback also fails.
+    if (retry.current?.stream !== streamName) {
+      retry.current =
+        error === "mse-codec" || error === "webrtc-codec"
+          ? undefined
+          : { stream: streamName, from: preferredLiveMode, attempts: 0 };
+    }
+    onError?.(error);
+  };
   const resetLiveMode = useEffectEvent(() => onResetLiveMode?.());
   useEffect(() => {
-    if (preferredLiveMode !== "jsmpeg" || retryStream.current !== streamName) {
-      retryStream.current = undefined;
+    const pending = retry.current;
+    if (pending?.stream !== streamName || preferredLiveMode === pending.from) {
       return;
     }
     if (!autoLive || offline || !windowVisible) return;
 
+    const delay = Math.min(RETRY_BASE_MS * 2 ** pending.attempts, RETRY_MAX_MS);
     const timer = setTimeout(() => {
-      retryStream.current = undefined;
+      pending.attempts += 1;
       resetLiveMode();
-    }, 60000);
+    }, delay);
     return () => clearTimeout(timer);
   }, [autoLive, offline, preferredLiveMode, streamName, windowVisible]);
+
+  useEffect(() => {
+    if (!liveReady || preferredLiveMode !== retry.current?.from) return;
+
+    const timer = setTimeout(() => {
+      retry.current = undefined;
+    }, RETRY_RESET_MS);
+    return () => clearTimeout(timer);
+  }, [liveReady, preferredLiveMode, streamName]);
 
   const [isReEnabling, setIsReEnabling] = useState(false);
   const prevCameraEnabledRef = useRef(cameraEnabled ?? true);
@@ -339,6 +366,7 @@ export default function LivePlayer({
         className={`size-full ${liveReady ? "" : "hidden"}`}
         camera={streamName}
         playbackEnabled={cameraActive || liveReady}
+        playInBackground={playInBackground}
         getStats={showStats}
         setStats={setStats}
         setFullResolution={handleFullResolution}
@@ -348,10 +376,7 @@ export default function LivePlayer({
         iOSCompatFullScreen={iOSCompatFullScreen}
         onPlaying={playerIsPlaying}
         pip={pip}
-        onError={(error) => {
-          if (liveReady) retryStream.current = streamName;
-          onError?.(error);
-        }}
+        onError={handlePlayerError}
         onHealthSample={onHealthSample}
         onMicrophoneError={onMicrophoneError}
       />
@@ -372,7 +397,7 @@ export default function LivePlayer({
           onPlaying={playerIsPlaying}
           pip={pip}
           setFullResolution={handleFullResolution}
-          onError={onError}
+          onError={handlePlayerError}
           onHealthSample={onHealthSample}
         />
       );
@@ -447,6 +472,7 @@ export default function LivePlayer({
           >
             <div className="relative aspect-(--pic-ar) h-auto w-[min(100%,calc(100cqh*var(--pic-ar)))]">
               <ImageShadowOverlay />
+              {pictureOverlay}
             </div>
           </div>
         )}

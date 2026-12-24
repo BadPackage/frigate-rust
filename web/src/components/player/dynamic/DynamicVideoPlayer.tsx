@@ -36,7 +36,7 @@ import {
   generateSnapshotFilename,
   grabVideoSnapshot,
 } from "@/utils/snapshotUtil";
-import { isFirefox } from "react-device-detect";
+import { isFirefox } from "@/utils/device";
 import { AutoQualityGovernor } from "./AutoQualityGovernor";
 import { isCodecFamilySupported } from "@/utils/codecSupport";
 import { useUserPersistence } from "@/hooks/use-user-persistence";

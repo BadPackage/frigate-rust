@@ -8,6 +8,7 @@ use super::geometry::{
     Severity, calculate_real_world_speed, get_review_severity, is_better_thumbnail,
     point_in_polygon, sanitize_float,
 };
+use super::identity::{Identity, IdentitySource};
 use crate::track::BoxI;
 use crate::track::camera::Attribute;
 
@@ -111,6 +112,7 @@ pub struct TrackedObjectState {
     pub average_estimated_speed: f64,
     pub velocity_angle: f64,
     pub path_data: Vec<([f64; 2], f64)>,
+    pub identity: Identity,
 
     pub previous: Value,
 }
@@ -175,6 +177,7 @@ impl TrackedObjectState {
             average_estimated_speed: 0.0,
             velocity_angle: 0.0,
             path_data: Vec::new(),
+            identity: Identity::default(),
             previous: Value::Null,
         };
         obj.previous = obj.to_json_value();
@@ -531,7 +534,15 @@ impl TrackedObjectState {
     }
 
     pub fn set_sub_label(&mut self, sub_label: Option<String>, score: Option<f64>) {
+        let known = self.identity.name.as_ref().map(|(name, _)| name);
+        if known.is_some() && known != sub_label.as_ref() {
+            self.identity.forget();
+        }
         self.sub_label = sub_label.map(|s| (s, score));
+    }
+
+    pub fn needs_face(&self) -> bool {
+        self.sub_label.is_none() || self.identity.source() == Some(IdentitySource::Memory)
     }
 
     pub fn set_attribute(&mut self, field_name: &str, field_value: Value, score: Option<f64>) {
@@ -582,6 +593,9 @@ impl TrackedObjectState {
         map.insert("snapshot_clean".to_string(), json!(true));
         map.insert("label".to_string(), json!(self.label));
         map.insert("sub_label".to_string(), sub_label_val);
+        if let Some(source) = self.identity.source() {
+            map.insert("sub_label_source".to_string(), json!(source.as_str()));
+        }
         map.insert("top_score".to_string(), json!(self.top_score));
         map.insert("false_positive".to_string(), json!(self.false_positive));
         map.insert("start_time".to_string(), json!(self.start_time));

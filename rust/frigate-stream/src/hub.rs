@@ -22,6 +22,8 @@ use crate::{debug, source};
 const LINGER: Duration = Duration::from_secs(5);
 
 const CHANNEL_FRAMES: usize = 1024;
+const AUDIO_SILENCE: Duration = Duration::from_secs(2);
+const AUDIO_START_WAIT: Duration = Duration::from_secs(1);
 
 /// A GOP longer than this is not kept for new consumers, who wait for the
 /// next key frame instead.
@@ -155,6 +157,8 @@ pub struct SourceStatus {
     pub reconnects: VecDeque<Instant>,
     connected_before: bool,
     connections: u64,
+    connected_at: Option<Instant>,
+    last_audio: Option<Instant>,
     pub last_error: Option<String>,
 }
 
@@ -370,6 +374,22 @@ impl Stream {
         lock(&self.state).status.connections
     }
 
+    /// Whether audio really arrives: some cameras announce a track they never
+    /// send, and a player given one waits for it forever.
+    pub async fn audio_flows(&self) -> bool {
+        loop {
+            let (connected_at, last_audio) =
+                self.with_status(|status| (status.connected_at, status.last_audio));
+            if last_audio.is_some_and(|at| at.elapsed() < AUDIO_SILENCE) {
+                return true;
+            }
+            if connected_at.is_none_or(|at| at.elapsed() >= AUDIO_START_WAIT) {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     pub fn connected(&self, url: &str, tracks: Arc<Tracks>) {
         let mut state = lock(&self.state);
         state.tracks = Some(tracks);
@@ -385,11 +405,14 @@ impl Stream {
 
         state.status.connected_before = true;
         state.status.connections += 1;
+        state.status.connected_at = Some(Instant::now());
+        state.status.last_audio = None;
         state.status.prune_reconnects();
     }
 
     pub fn disconnected(&self, url: &str, error: Option<String>) {
         let mut state = lock(&self.state);
+        state.tracks = None;
         state.status.ingest = None;
         state.status.online = false;
         state.status.url = url.to_string();
@@ -398,17 +421,20 @@ impl Stream {
         state.gop_bytes = 0;
     }
 
-    pub fn publish(&self, frame: Frame) {
+    fn publish_locked(&self, state: &mut State, frame: Frame) {
         self.bytes
             .fetch_add(frame.data.len() as u64, Ordering::Relaxed);
         let frame = Arc::new(frame);
-        let mut state = lock(&self.state);
 
         if !Arc::ptr_eq(
             state.tracks.as_ref().unwrap_or(&frame.tracks),
             &frame.tracks,
         ) {
             state.tracks = Some(frame.tracks.clone());
+        }
+
+        if frame.kind == Kind::Audio {
+            state.status.last_audio = Some(Instant::now());
         }
 
         // Audio only streams keep no backlog: a consumer can start anywhere.
@@ -432,6 +458,28 @@ impl Stream {
         }
 
         let _ = self.tx.send(frame);
+    }
+
+    pub fn publish(&self, frame: Frame) {
+        let mut state = lock(&self.state);
+        self.publish_locked(&mut state, frame);
+    }
+
+    /// Reject late frames from detached workers so they cannot restore stale
+    /// tracks or enter the next session's GOP.
+    pub fn publish_session(&self, mut frame: Frame) -> bool {
+        let mut state = lock(&self.state);
+        let Some(active) = state.tracks.as_ref() else {
+            return false;
+        };
+        if !state.status.online || active.session != frame.tracks.session {
+            return false;
+        }
+        if frame.kind == Kind::Audio && !Arc::ptr_eq(active, &frame.tracks) {
+            frame.tracks = active.clone();
+        }
+        self.publish_locked(&mut state, frame);
+        true
     }
 }
 
@@ -542,6 +590,10 @@ impl Drop for ConsumerGuard {
 
 pub const VIEWER_MAX_DELAY: Duration = Duration::from_secs(2);
 
+/// An MSE player catches up by itself, while a dropped frame freezes it until
+/// the next key frame.
+pub const MSE_MAX_DELAY: Duration = Duration::from_secs(8);
+
 /// Streams Frigate makes for camera inputs that aren't restreams. Their
 /// sources hold the camera's credentials, so they are neither listed nor
 /// served to viewers, and the API can't change them.
@@ -620,6 +672,71 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "recv_blocking took {:?}",
             started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_session_rejects_obsolete_and_disconnected_sessions() {
+        let hub = Hub::new(Arc::new(Context::new(
+            Handle::current(),
+            "ffmpeg".into(),
+            Hwaccel::None,
+            None,
+            None,
+            Duration::from_secs(1),
+        )));
+        let stream = hub.set("front", vec![]);
+        let video = crate::media::Track {
+            codec: crate::media::Codec::H264,
+            clock_rate: 90_000,
+            channels: 1,
+            video: None,
+            audio: None,
+        };
+        let tracks_s1 = Arc::new(Tracks {
+            session: 1,
+            video: Some(video.clone()),
+            audio: None,
+        });
+        let tracks_s2 = Arc::new(Tracks {
+            session: 2,
+            video: Some(video),
+            audio: None,
+        });
+
+        let make_frame = |tracks: &Arc<Tracks>, kind: Kind, key: bool, pts: i64| Frame {
+            tracks: tracks.clone(),
+            kind,
+            pts,
+            cts: 0,
+            key,
+            data: bytes::Bytes::from_static(b"pkt"),
+            wall: 1.0,
+        };
+
+        stream.connected("rtsp://cam/1", tracks_s1.clone());
+        assert!(stream.publish_session(make_frame(&tracks_s1, Kind::Audio, true, 100)));
+
+        stream.disconnected("rtsp://cam/1", Some("eof".into()));
+        assert!(stream.tracks().is_none());
+        assert!(!stream.publish_session(make_frame(&tracks_s1, Kind::Audio, true, 200)));
+        assert!(stream.tracks().is_none());
+
+        stream.connected("rtsp://cam/1", tracks_s2.clone());
+        stream.publish(make_frame(&tracks_s2, Kind::Video, true, 10));
+        assert!(!stream.publish_session(make_frame(&tracks_s1, Kind::Audio, true, 300)));
+
+        let active = stream.tracks().expect("session 2 active");
+        assert!(Arc::ptr_eq(&active, &tracks_s2));
+        let mut sub = stream.subscribe("test");
+        let first = sub.recv().await.ok().expect("session 2 keyframe");
+        assert_eq!(first.tracks.session, 2);
+        assert_eq!(first.kind, Kind::Video);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), sub.recv())
+                .await
+                .is_err(),
+            "obsolete session 1 audio must not enter session 2 backlog"
         );
     }
 }

@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AudioDetection, ObjectType } from "@/types/ws";
 import { useTimelineUtils } from "./use-timeline-utils";
 import useDeepMemo from "./use-deep-memo";
-import { isEqual } from "lodash";
+import { isEqual } from "@/utils/isEqual";
 import { useAutoFrigateStats } from "./use-stats";
 import { FrigateStats } from "@/types/stats";
 import useSWR from "swr";

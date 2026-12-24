@@ -1,4 +1,6 @@
 {
+  "search": "Find a collection",
+  "noMatches": "No matching collections",
   "description": {
     "addFace": "Add a new collection to the Face Library by uploading your first image.",
     "placeholder": "Enter a name for this collection",

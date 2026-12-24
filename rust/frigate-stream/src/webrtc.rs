@@ -27,21 +27,25 @@ use axum::extract::ws::{Message, WebSocket};
 use serde_json::{Value, json};
 use str0m::change::SdpOffer;
 use str0m::format::Codec as RtcCodec;
-use str0m::media::{Frequency, MediaTime, Mid, Pt};
+use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, IceCreds, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::convert::AudioConversion;
 use crate::hub::{RecvError, Stream, Subscription, VIEWER_MAX_DELAY, lock};
-use crate::media::{Codec, Frame, Kind, to_annex_b, unix_now};
+use crate::media::{Codec, Frame, Kind, Tracks, to_annex_b, unix_now};
 use crate::timeline::Timeline;
 use crate::{debug, info, warning};
 
+const SOURCE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const HOST_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Keep proxies from closing the idle signaling socket after ICE connects.
+const PING_INTERVAL: Duration = Duration::from_secs(20);
 
 /// Video frames that waited longer than this, in seconds, since they arrived
 /// from the camera are behind live: the key frame backlog a viewer starts
@@ -55,11 +59,11 @@ const STALE_AUDIO: f64 = 0.25;
 /// Video frames behind live go out this far apart, in 90 kHz ticks (1 ms).
 const CATCH_UP_STEP: i64 = 90;
 
-/// Least time between two replays from the latest key frame. Browsers repeat
-/// a key frame request until one arrives, and on a link too slow for the
-/// stream every replay lags again; in between a viewer waits for the
-/// camera's next key frame.
+/// Back off repeated key frame requests so replays do not overload a slow link.
 const REPLAY_INTERVAL: Duration = Duration::from_secs(1);
+const REPLAY_INTERVAL_MAX: Duration = Duration::from_secs(8);
+
+const CODEC_MISMATCH: &str = "codecs not matched";
 
 /// Places video frames on the timeline the browser plays to.
 ///
@@ -225,15 +229,24 @@ impl WebRtc {
         stream: Arc<Stream>,
         offer: &str,
         viewer_host: Option<&str>,
-    ) -> Result<(String, mpsc::Sender<String>), String> {
+        signaling: Signaling,
+    ) -> Result<(String, mpsc::Sender<String>, oneshot::Receiver<String>), String> {
         let mids = offer_mids(offer);
         let offer = SdpOffer::from_sdp_string(offer).map_err(|e| format!("invalid offer: {e}"))?;
 
-        let mut sub = stream.subscribe("webrtc").live(VIEWER_MAX_DELAY);
-        let tracks = sub
-            .wait_tracks(Duration::from_secs(15))
-            .await
-            .ok_or("stream is offline")?;
+        // WebSocket clients can negotiate while the camera starts.
+        // WHEP needs to report offline cameras in the HTTP response.
+        let mut sub = (signaling != Signaling::Probe)
+            .then(|| stream.subscribe("webrtc").live(VIEWER_MAX_DELAY));
+        let tracks = match (&mut sub, signaling) {
+            (Some(sub), Signaling::Whep) => Some(
+                sub.wait_tracks(SOURCE_TIMEOUT)
+                    .await
+                    .ok_or("stream is offline")?,
+            ),
+            (Some(_), _) => stream.tracks(),
+            _ => None,
+        };
 
         let ufrag = format!("{:016x}", rand::random::<u64>());
         let creds = IceCreds {
@@ -272,72 +285,13 @@ impl WebRtc {
             .accept_offer(offer)
             .map_err(|e| format!("can't answer the offer: {e}"))?;
 
-        let mut video = None;
-        let mut audio = None;
-
-        for mid in mids {
-            let Some(writer) = rtc.writer(mid) else {
-                continue;
-            };
-            let params: Vec<_> = writer.payload_params().cloned().collect();
-
-            for param in params {
-                let spec = param.spec();
-                let pt = param.pt();
-
-                if let Some(track) = &tracks.video
-                    && video.is_none()
-                {
-                    let wanted = match track.codec {
-                        Codec::H264 => RtcCodec::H264,
-                        _ => RtcCodec::H265,
-                    };
-
-                    if spec.codec == wanted && spec.format.packetization_mode.unwrap_or(1) == 1 {
-                        video = Some((mid, pt));
-                    }
-                }
-
-                if let Some(track) = &tracks.audio
-                    && audio.is_none()
-                {
-                    let ok = match track.codec {
-                        Codec::Pcma => spec.codec == RtcCodec::PCMA,
-                        Codec::Pcmu => spec.codec == RtcCodec::PCMU,
-                        Codec::Opus | Codec::Aac => spec.codec == RtcCodec::Opus,
-                        _ => false,
-                    };
-
-                    if ok {
-                        audio = Some((mid, pt, spec.codec));
-                    }
-                }
-            }
-        }
-
-        if video.is_none() && tracks.video.is_some() && audio.is_none() {
-            return Err(format!(
-                "codecs not matched: the browser can't play {}",
-                tracks.medias().join(", ")
-            ));
-        }
-
-        let (packets_tx, packets_rx) = mpsc::channel(512);
-        lock(&self.routes)
-            .by_ufrag
-            .insert(ufrag.clone(), packets_tx);
-        let (candidates_tx, candidates_rx) = mpsc::channel(32);
-        let server = self.clone();
-
-        let negotiated = [
-            video.and(tracks.video.as_ref()).map(|t| t.codec),
-            audio.and(tracks.audio.as_ref()).map(|t| t.codec),
-        ];
         let mut peer = Peer {
             rtc,
-            video,
-            audio,
-            negotiated,
+            pending_mids: Some(mids),
+            video: None,
+            audio: None,
+            negotiated: [None, None],
+            ends_with_signaling: signaling != Signaling::Whep,
             stream: stream.clone(),
             sub,
             socket: self.socket.clone(),
@@ -347,24 +301,44 @@ impl WebRtc {
             video_clock: LiveClock::default(),
             need_key: true,
             replayed_at: None,
+            replay_wait: REPLAY_INTERVAL,
             last_audio: None,
             transcoder: None,
             pending_audio: VecDeque::new(),
         };
 
+        if let Some(tracks) = tracks {
+            peer.select_payloads(&tracks)?;
+        }
+
+        let (packets_tx, packets_rx) = mpsc::channel(512);
+        lock(&self.routes)
+            .by_ufrag
+            .insert(ufrag.clone(), packets_tx);
+        let (candidates_tx, candidates_rx) = mpsc::channel(32);
+        let (ended_tx, ended_rx) = oneshot::channel();
+        let server = self.clone();
+
         tokio::spawn(async move {
             info!("WebRTC viewer of {} connecting", peer.stream.name);
 
-            if let Err(e) = peer.run(packets_rx, candidates_rx).await {
-                debug!("WebRTC viewer of {} left: {e}", peer.stream.name);
-            }
+            let reason = match peer.run(packets_rx, candidates_rx).await {
+                Ok(()) => "disconnected".to_string(),
+                Err(e) => {
+                    debug!("WebRTC viewer of {} left: {e}", peer.stream.name);
+                    e
+                }
+            };
 
-            let mut routes = lock(&server.routes);
-            routes.by_ufrag.remove(&ufrag);
-            routes.by_addr.retain(|_, tx| !tx.is_closed());
+            {
+                let mut routes = lock(&server.routes);
+                routes.by_ufrag.remove(&ufrag);
+                routes.by_addr.retain(|_, tx| !tx.is_closed());
+            }
+            let _ = ended_tx.send(reason);
         });
 
-        Ok((answer.to_sdp_string(), candidates_tx))
+        Ok((answer.to_sdp_string(), candidates_tx, ended_rx))
     }
 
     /// WHEP style: answers an offer that already carries its candidates.
@@ -374,9 +348,9 @@ impl WebRtc {
         offer: &str,
         viewer_host: Option<&str>,
     ) -> Result<String, String> {
-        self.start_peer(stream, offer, viewer_host)
+        self.start_peer(stream, offer, viewer_host, Signaling::Whep)
             .await
-            .map(|(answer, _)| answer)
+            .map(|(answer, _, _)| answer)
     }
 
     /// go2rtc's WebSocket signaling: an offer, then trickled candidates.
@@ -386,28 +360,55 @@ impl WebRtc {
         mut socket: WebSocket,
         offer: &str,
         viewer_host: Option<&str>,
+        probe: bool,
     ) -> Result<(), String> {
         let reply = |kind: &str, value: String| {
             Message::Text(json!({ "type": kind, "value": value }).to_string().into())
         };
 
-        let (answer, candidates) = match self.start_peer(stream, offer, viewer_host).await {
-            Ok(started) => started,
-            Err(e) => {
-                let _ = socket.send(reply("error", e)).await;
-                return Ok(());
-            }
+        let signaling = if probe {
+            Signaling::Probe
+        } else {
+            Signaling::WebSocket
         };
+        let (answer, candidates, mut ended) =
+            match self.start_peer(stream, offer, viewer_host, signaling).await {
+                Ok(started) => started,
+                Err(e) => {
+                    let _ = socket.send(reply("error", e)).await;
+                    return Ok(());
+                }
+            };
 
         socket
             .send(reply("webrtc/answer", answer))
             .await
             .map_err(|e| e.to_string())?;
 
+        let mut ping =
+            tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
+
         loop {
             let message = tokio::select! {
                 message = socket.recv() => message,
-                _ = candidates.closed() => break,
+                _ = ping.tick() => {
+                    if socket.send(Message::Ping(Default::default())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                reason = &mut ended => {
+                    if signaling != Signaling::Probe {
+                        let reason = reason.unwrap_or_else(|_| "disconnected".into());
+                        let kind = if reason.starts_with(CODEC_MISMATCH) {
+                            "error"
+                        } else {
+                            "webrtc/closed"
+                        };
+                        let _ = socket.send(reply(kind, reason)).await;
+                    }
+                    break;
+                }
             };
             let Some(Ok(message)) = message else {
                 break;
@@ -439,14 +440,24 @@ fn offer_mids(offer: &str) -> Vec<Mid> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Signaling {
+    Probe,
+    WebSocket,
+    Whep,
+}
+
 struct Peer {
+    pending_mids: Option<Vec<Mid>>,
     rtc: Rtc,
     video: Option<(Mid, Pt)>,
     audio: Option<(Mid, Pt, RtcCodec)>,
     /// Source codecs the answer was made for: [video, audio]
     negotiated: [Option<Codec>; 2],
+    /// WebSocket signaling lasts for the session. WHEP signaling ends at the answer.
+    ends_with_signaling: bool,
     stream: Arc<Stream>,
-    sub: Subscription,
+    sub: Option<Subscription>,
     socket: Arc<UdpSocket>,
     local: SocketAddr,
     /// The candidate checks are taken to arrive at: the socket listens on
@@ -456,6 +467,7 @@ struct Peer {
     video_clock: LiveClock,
     need_key: bool,
     replayed_at: Option<Instant>,
+    replay_wait: Duration,
     /// The last audio time sent: a replay starts over from the key frame,
     /// and audio already sent since it must not go out again, behind.
     last_audio: Option<i64>,
@@ -466,6 +478,76 @@ struct Peer {
 }
 
 impl Peer {
+    fn select_payloads(&mut self, tracks: &Tracks) -> Result<(), String> {
+        let Some(mids) = self.pending_mids.take() else {
+            return Ok(());
+        };
+        let video_track = tracks.video.as_ref();
+        let audio_track = tracks.audio.as_ref();
+        let mut video = None;
+        let mut audio = None;
+        let mut wants_video = false;
+
+        for mid in mids {
+            wants_video |= self
+                .rtc
+                .media(mid)
+                .is_some_and(|m| m.kind() == MediaKind::Video);
+            let Some(writer) = self.rtc.writer(mid) else {
+                continue;
+            };
+            let params: Vec<_> = writer.payload_params().cloned().collect();
+
+            for param in params {
+                let spec = param.spec();
+                let pt = param.pt();
+
+                if let Some(track) = video_track
+                    && video.is_none()
+                {
+                    let wanted = match track.codec {
+                        Codec::H264 => RtcCodec::H264,
+                        _ => RtcCodec::H265,
+                    };
+
+                    if spec.codec == wanted && spec.format.packetization_mode.unwrap_or(1) == 1 {
+                        video = Some((mid, pt));
+                    }
+                }
+
+                if let Some(track) = audio_track
+                    && audio.is_none()
+                {
+                    let ok = match track.codec {
+                        Codec::Pcma => spec.codec == RtcCodec::PCMA,
+                        Codec::Pcmu => spec.codec == RtcCodec::PCMU,
+                        Codec::Opus | Codec::Aac => spec.codec == RtcCodec::Opus,
+                        _ => false,
+                    };
+
+                    if ok {
+                        audio = Some((mid, pt, spec.codec));
+                    }
+                }
+            }
+        }
+
+        if video.is_none() && tracks.video.is_some() && (wants_video || audio.is_none()) {
+            return Err(format!(
+                "{CODEC_MISMATCH}: the browser can't play {}",
+                tracks.medias().join(", ")
+            ));
+        }
+
+        self.negotiated = [
+            video.and(video_track).map(|t| t.codec),
+            audio.and(audio_track).map(|t| t.codec),
+        ];
+        self.video = video;
+        self.audio = audio;
+        Ok(())
+    }
+
     async fn run(
         &mut self,
         mut packets: mpsc::Receiver<(SocketAddr, Vec<u8>)>,
@@ -473,9 +555,7 @@ impl Peer {
     ) -> Result<(), String> {
         let started = Instant::now();
         let mut connected = false;
-        // a closed channel is ready at once, every time: without this a
-        // peer whose signaling ended (a WHEP answer, a closed WebSocket)
-        // would spin
+        // A closed WHEP signaling channel stays ready and would cause a busy loop.
         let mut signaling = true;
 
         loop {
@@ -495,6 +575,9 @@ impl Peer {
                     }
                     Output::Event(event) => match event {
                         Event::Connected => {
+                            if self.sub.is_none() {
+                                continue;
+                            }
                             connected = true;
                             // start from the latest key frame, not from what
                             // queued up while ICE and DTLS ran
@@ -534,6 +617,15 @@ impl Peer {
                 continue;
             }
 
+            let deadline = if self.sub.is_some() && self.pending_mids.is_some() {
+                let limit = started + SOURCE_TIMEOUT;
+                if Instant::now() >= limit {
+                    return Err("stream is offline".into());
+                }
+                deadline.min(limit)
+            } else {
+                deadline
+            };
             let sleep = deadline.saturating_duration_since(Instant::now());
 
             tokio::select! {
@@ -561,9 +653,10 @@ impl Peer {
                             self.rtc.add_remote_candidate(candidate);
                         }
                     }
+                    None if self.ends_with_signaling => return Ok(()),
                     None => signaling = false,
                 },
-                frame = self.sub.recv(), if connected => match frame {
+                frame = async { self.sub.as_mut().expect("connected viewer").recv().await }, if connected => match frame {
                     Ok(frame) => self.write(&frame)?,
                     Err(RecvError::Lagged(_)) if self.replayed_recently() => self.need_key = true,
                     Err(RecvError::Lagged(_)) => self.replay(),
@@ -579,17 +672,20 @@ impl Peer {
     }
 
     fn replay(&mut self) {
-        self.sub = self.stream.subscribe("webrtc").live(VIEWER_MAX_DELAY);
+        self.sub = Some(self.stream.subscribe("webrtc").live(VIEWER_MAX_DELAY));
         self.need_key = true;
+        self.replay_wait =
+            next_replay_wait(self.replay_wait, self.replayed_at.map(|at| at.elapsed()));
         self.replayed_at = Some(Instant::now());
     }
 
     fn replayed_recently(&self) -> bool {
         self.replayed_at
-            .is_some_and(|at| at.elapsed() < REPLAY_INTERVAL)
+            .is_some_and(|at| at.elapsed() < self.replay_wait)
     }
 
     fn write(&mut self, frame: &Frame) -> Result<(), String> {
+        self.select_payloads(&frame.tracks)?;
         let track = frame.track();
         let negotiated = self.negotiated[usize::from(frame.kind == Kind::Audio)];
 
@@ -715,6 +811,13 @@ impl Peer {
         }
 
         Ok(())
+    }
+}
+
+fn next_replay_wait(wait: Duration, since_last: Option<Duration>) -> Duration {
+    match since_last {
+        Some(since) if since < wait * 4 => (wait * 2).min(REPLAY_INTERVAL_MAX),
+        _ => REPLAY_INTERVAL,
     }
 }
 
@@ -911,6 +1014,78 @@ mod tests {
         map
     }
 
+    #[tokio::test]
+    async fn connectivity_probe_answers_without_camera_frames() {
+        use crate::config::Hwaccel;
+        use crate::hub::{Context, Hub};
+        use str0m::media::{Direction, MediaKind};
+
+        let server = WebRtc::start("127.0.0.1:0", &[], "").await.unwrap();
+        let hub = Hub::new(Arc::new(Context::new(
+            tokio::runtime::Handle::current(),
+            "ffmpeg".into(),
+            Hwaccel::None,
+            None,
+            None,
+            Duration::from_secs(2),
+        )));
+        hub.set("offline", vec![]);
+        let stream = hub.get("offline").unwrap();
+        let mut rtc = RtcConfig::new().build(Instant::now());
+        let mut change = rtc.sdp_api();
+        change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        let (offer, pending) = change.apply().unwrap();
+        let (answer, candidates, _ended) = tokio::time::timeout(
+            Duration::from_secs(1),
+            server.start_peer(
+                stream.clone(),
+                &offer.to_sdp_string(),
+                None,
+                Signaling::Probe,
+            ),
+        )
+        .await
+        .expect("probe waited for camera tracks")
+        .unwrap();
+        rtc.sdp_api()
+            .accept_answer(
+                pending,
+                str0m::change::SdpAnswer::from_sdp_string(&answer).unwrap(),
+            )
+            .unwrap();
+        drop(candidates);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !lock(&server.routes).by_ufrag.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("probe outlived signaling");
+        assert!(stream.consumers().is_empty());
+
+        let (_answer, candidates, ended) = tokio::time::timeout(
+            Duration::from_secs(1),
+            server.start_peer(
+                stream.clone(),
+                &offer.to_sdp_string(),
+                None,
+                Signaling::WebSocket,
+            ),
+        )
+        .await
+        .expect("viewer waited for camera tracks")
+        .unwrap();
+        assert_eq!(stream.consumers(), ["webrtc"]);
+
+        drop(candidates);
+        let reason = tokio::time::timeout(Duration::from_secs(1), ended)
+            .await
+            .expect("viewer outlived its WebSocket")
+            .unwrap();
+        assert_eq!(reason, "disconnected");
+        assert!(lock(&server.routes).by_ufrag.is_empty());
+    }
+
     #[test]
     fn the_viewer_host_comes_from_the_forwarded_host_then_host() {
         let forwarded = headers(&[
@@ -962,6 +1137,20 @@ mod tests {
             .collect();
         assert!(live[0] > *backlog.last().unwrap());
         assert!(live.windows(2).all(|w| w[1] - w[0] == 3600));
+    }
+
+    #[test]
+    fn replays_back_off_while_they_keep_coming() {
+        let second = Duration::from_secs(1);
+        let mut wait = next_replay_wait(REPLAY_INTERVAL, None);
+        assert_eq!(wait, REPLAY_INTERVAL);
+
+        for expected in [2, 4, 8, 8] {
+            wait = next_replay_wait(wait, Some(wait + second / 10));
+            assert_eq!(wait, second * expected);
+        }
+
+        assert_eq!(next_replay_wait(wait, Some(wait * 5)), REPLAY_INTERVAL);
     }
 
     #[test]

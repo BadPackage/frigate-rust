@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
-import axios, { AxiosError } from "axios";
+import apiClient, { type Profile } from "@/api/client";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import {
@@ -36,7 +36,10 @@ export function UserAuthForm({ className, ...props }: UserAuthFormProps) {
   const { login } = React.useContext(AuthContext);
 
   // need to use local fetcher because useSWR default fetcher is not set up in this context
-  const fetcher = (path: string) => axios.get(path).then((res) => res.data);
+  const fetcher = (path: string) =>
+    apiClient
+      .get<{ admin_first_time_login: boolean }>(path)
+      .then((res) => res.data);
   const { data } = useSWR("/auth/first_time_login", fetcher);
   const showFirstTimeLink = data?.admin_first_time_login === true;
 
@@ -54,30 +57,23 @@ export function UserAuthForm({ className, ...props }: UserAuthFormProps) {
   const onSubmit = async (values: z.infer<typeof formSchema>) => {
     setIsLoading(true);
     try {
-      await axios.post(
-        "/login",
-        {
-          user: values.user,
-          password: values.password,
-        },
-        {
-          headers: { "X-CSRF-TOKEN": 1 },
-        },
-      );
-      const profileRes = await axios.get("/profile", { withCredentials: true });
+      await apiClient.post("/login", {
+        user: values.user,
+        password: values.password,
+      });
+      const profileRes = await apiClient.get<Profile>("/profile");
       login({
         username: profileRes.data.username,
         role: profileRes.data.role || "viewer",
       });
       window.location.href = getPostLoginUrl();
     } catch (error) {
-      if (axios.isAxiosError(error)) {
-        const err = error as AxiosError;
-        if (err.response?.status === 429) {
+      if (apiClient.isApiError(error)) {
+        if (error.response?.status === 429) {
           toast.error(t("form.errors.rateLimit"), {
             position: "top-center",
           });
-        } else if (err.response?.status === 401) {
+        } else if (error.response?.status === 401) {
           toast.error(t("form.errors.loginFailed"), {
             position: "top-center",
           });

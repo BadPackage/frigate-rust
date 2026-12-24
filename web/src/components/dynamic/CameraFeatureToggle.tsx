@@ -4,7 +4,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { cn } from "@/lib/utils";
 import ActivityIndicator from "../indicators/activity-indicator";
 
@@ -76,7 +76,9 @@ export default function CameraFeatureToggle({
   if (isDesktop) {
     return (
       <Tooltip>
-        <TooltipTrigger disabled={disabled}>{content}</TooltipTrigger>
+        <TooltipTrigger disabled={disabled} aria-label={title}>
+          {content}
+        </TooltipTrigger>
         <TooltipContent side="bottom">
           <p>{title}</p>
         </TooltipContent>

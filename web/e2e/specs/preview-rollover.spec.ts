@@ -1,7 +1,7 @@
 /**
  * Preview hour rollover -- MEDIUM tier.
  *
- * Tiles beside the main player must not collapse to "No Preview Found" when
+ * Tiles beside the main player must not collapse to "No preview available" when
  * the clock crosses an hour boundary with the page open: frames before, the
  * hour's mp4 after. The mp4 src resolves to the /clips/** mock, which serves
  * a PNG, so these assert the <source> is wired up, not that it decodes.
@@ -110,7 +110,7 @@ test.describe("Preview hour rollover: desktop @medium", () => {
     const mp4Tiles = frigateApp.page.locator(
       `video source[src*="${HOUR_START}-${HOUR_END}"]`,
     );
-    const barePanel = frigateApp.page.getByText("No Preview Found", {
+    const barePanel = frigateApp.page.getByText("No preview available", {
       exact: true,
     });
 
@@ -145,7 +145,7 @@ test.describe("Preview hour rollover: mobile @medium @mobile", () => {
     const mp4Tiles = frigateApp.page.locator(
       `video source[src*="${HOUR_START}-${HOUR_END}"]`,
     );
-    const barePanel = frigateApp.page.getByText("No Preview Found", {
+    const barePanel = frigateApp.page.getByText("No preview available", {
       exact: true,
     });
 

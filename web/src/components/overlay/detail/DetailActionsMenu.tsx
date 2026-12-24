@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Event } from "@/types/event";
 import { baseUrl } from "@/api/baseUrl";
@@ -57,14 +57,14 @@ export default function DetailActionsMenu({
     search.data?.type === "audio" ? null : [`review/event/${search.id}`],
     {
       shouldRetryOnError: (err) =>
-        !(axios.isAxiosError(err) && err.response?.status === 404),
+        !(apiClient.isApiError(err) && err.response?.status === 404),
     },
   );
 
   const handleDebugReplay = useCallback(() => {
     setIsStarting(true);
 
-    axios
+    apiClient
       .post("debug_replay/start", {
         camera: search.camera,
         start_time: (search.start_time ?? 0) - REVIEW_PADDING,

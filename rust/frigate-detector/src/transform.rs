@@ -28,25 +28,37 @@ pub fn transform(
     let pixels = width * height;
     let frame = &frame[..pixels * 3];
 
-    let index = |i: usize| -> usize {
-        match layout {
-            // i walks the output: channel planes of pixels
-            InputTensor::Nchw => (i % pixels) * 3 + i / pixels,
-            _ => i,
+    fn convert<T: Copy + Default>(
+        frame: &[u8],
+        layout: InputTensor,
+        pixels: usize,
+        value: impl Fn(u8) -> T,
+    ) -> Vec<T> {
+        if layout != InputTensor::Nchw {
+            return frame.iter().map(|&v| value(v)).collect();
         }
-    };
+        let mut out = vec![T::default(); pixels * 3];
+        let (first, rest) = out.split_at_mut(pixels);
+        let (second, third) = rest.split_at_mut(pixels);
+        for (((px, a), b), c) in frame
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(first)
+            .zip(second)
+            .zip(third)
+        {
+            *a = value(px[0]);
+            *b = value(px[1]);
+            *c = value(px[2]);
+        }
+        out
+    }
 
     match dtype {
-        InputDType::Int if layout != InputTensor::Nchw => Input::U8(frame.to_vec()),
-        InputDType::Int => Input::U8((0..frame.len()).map(|i| frame[index(i)]).collect()),
-        InputDType::Float => Input::F32(
-            (0..frame.len())
-                .map(|i| frame[index(i)] as f32 / 255.0)
-                .collect(),
-        ),
-        InputDType::FloatDenorm => {
-            Input::F32((0..frame.len()).map(|i| frame[index(i)] as f32).collect())
-        }
+        InputDType::Int => Input::U8(convert(frame, layout, pixels, |v| v)),
+        InputDType::Float => Input::F32(convert(frame, layout, pixels, |v| f32::from(v) / 255.0)),
+        InputDType::FloatDenorm => Input::F32(convert(frame, layout, pixels, f32::from)),
     }
 }
 

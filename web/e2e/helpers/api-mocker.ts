@@ -100,8 +100,7 @@ export class ApiMocker {
       return route.fulfill({ json: { success: true } });
     });
 
-    // Profile endpoint (AuthProvider fetches /profile directly via axios,
-    // which resolves to /api/profile due to axios.defaults.baseURL)
+    // AuthProvider requests /profile relative to the API base.
     await this.page.route("**/profile", (route) =>
       route.fulfill({ json: profile }),
     );
@@ -122,6 +121,9 @@ export class ApiMocker {
     // tests silently ran without data. The POST mutations at /reviews/viewed
     // and /reviews/delete (plural) still fall through to the generic
     // mutation catch-all further down the file.
+    await this.page.route(/\/api\/review\/activity\/motion/, (route) =>
+      route.fulfill({ json: [] }),
+    );
     await this.page.route(/\/api\/review\/summary/, (route) =>
       route.fulfill({ json: reviewSummary }),
     );

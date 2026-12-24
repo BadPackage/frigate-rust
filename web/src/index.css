@@ -8,10 +8,6 @@
 @import "../themes/theme-nord.css";
 @import "../themes/theme-red.css";
 
-@plugin "tailwind-scrollbar" {
-  nocompatible: true;
-}
-
 /* Severity colors are built dynamically, so make sure their outline and
    shadow utilities are always generated. */
 @source inline(
@@ -126,15 +122,6 @@
   --color-neutral: hsl(var(--neutral));
 
   --color-neutral_variant: hsl(var(--neutral_variant));
-
-  --color-sidebar: hsl(var(--background));
-  --color-sidebar-foreground: hsl(var(--secondary-foreground));
-  --color-sidebar-primary: hsl(var(--primary));
-  --color-sidebar-primary-foreground: hsl(var(--primary-foreground));
-  --color-sidebar-accent: hsl(var(--background-alt));
-  --color-sidebar-accent-foreground: hsl(var(--primary));
-  --color-sidebar-border: hsl(var(--border));
-  --color-sidebar-ring: hsl(var(--ring));
 
   /* Breakpoints must share one unit so Tailwind can order them; keep the
      v3 pixel values for the defaults alongside the custom ones. */
@@ -357,7 +344,24 @@
 }
 
 @utility scrollbar-container {
-  @apply scrollbar-thin scrollbar-thumb-border scrollbar-track-background_alt scrollbar-thumb-rounded-full scrollbar-track-rounded-full;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) var(--color-background_alt);
+
+  &::-webkit-scrollbar {
+    display: block;
+    width: 8px;
+    height: 8px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: var(--color-border);
+    border-radius: 9999px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: var(--color-background_alt);
+    border-radius: 9999px;
+  }
 }
 
 /* Keep capitalization off for languages where it does not apply. */
@@ -561,4 +565,28 @@ html {
 
 @utility system-card {
   @apply min-w-0 rounded-xl border border-secondary bg-background_alt p-4;
+}
+
+[data-reorder-list] > [data-drop="before"] {
+  box-shadow: 0 -2px var(--color-selected);
+}
+[data-reorder-list] > [data-drop="after"] {
+  box-shadow: 0 2px var(--color-selected);
+}
+
+@keyframes reveal-strip {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes hide-strip {
+  from {
+    clip-path: inset(0);
+  }
+  to {
+    clip-path: inset(0 100% 0 0);
+  }
 }

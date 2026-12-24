@@ -2,11 +2,17 @@ import { ENV } from "@/env";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { NavData } from "@/types/navigation";
 import { useMemo } from "react";
-import { isDesktop } from "react-device-detect";
-import { FaCompactDisc, FaVideo } from "react-icons/fa";
+import { isDesktop } from "@/utils/device";
+import { FaVideo } from "react-icons/fa";
 import { IoSearch } from "react-icons/io5";
-import { LuConstruction } from "react-icons/lu";
-import { MdCategory, MdChat, MdVideoLibrary } from "react-icons/md";
+import {
+  LuConstruction,
+  LuFilm,
+  LuFolderDown,
+  LuFootprints,
+} from "react-icons/lu";
+import { MdChat } from "react-icons/md";
+import { PackageQuestionMark } from "lucide-react";
 import { TbFaceId } from "react-icons/tb";
 import useSWR from "swr";
 import { useIsAdmin } from "./use-is-admin";
@@ -19,6 +25,7 @@ export const ID_PLAYGROUND = 5;
 export const ID_FACE_LIBRARY = 6;
 export const ID_CLASSIFICATION = 7;
 export const ID_CHAT = 8;
+export const ID_PEOPLE = 9;
 
 export default function useNavigation(
   variant: "primary" | "secondary" = "primary",
@@ -49,7 +56,7 @@ export default function useNavigation(
         {
           id: ID_REVIEW,
           variant,
-          icon: MdVideoLibrary,
+          icon: LuFilm,
           title: "menu.review",
           url: "/review",
         },
@@ -63,7 +70,7 @@ export default function useNavigation(
         {
           id: ID_EXPORT,
           variant,
-          icon: FaCompactDisc,
+          icon: LuFolderDown,
           title: "menu.export",
           url: "/export",
         },
@@ -84,9 +91,17 @@ export default function useNavigation(
           enabled: isDesktop && config?.face_recognition.enabled && isAdmin,
         },
         {
+          id: ID_PEOPLE,
+          variant,
+          icon: LuFootprints,
+          title: "menu.people",
+          url: "/people",
+          enabled: isDesktop && config?.face_recognition.enabled,
+        },
+        {
           id: ID_CLASSIFICATION,
           variant,
-          icon: MdCategory,
+          icon: PackageQuestionMark,
           title: "menu.classification",
           url: "/classification",
           enabled: isDesktop && isAdmin,

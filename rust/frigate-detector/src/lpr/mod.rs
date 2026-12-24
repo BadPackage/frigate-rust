@@ -2,20 +2,20 @@ pub mod detect;
 pub mod matcher;
 pub mod ocr;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-use image::RgbImage;
 
 use crate::embeddings::downloader::{
     ensure_model_files, lpr_detector_urls, paddleocr_det_urls, paddleocr_rec_urls,
 };
 use crate::enrichment::{ModelRunner, NativeInput};
+use crate::track::image::Image;
 
 use self::detect::{LPR_EMBEDDING_SIZE, decode_yolov9, preprocess_yolov9};
+use self::matcher::apply_replace_rules;
 use self::ocr::{
-    CtcDecoder, boxes_from_bitmap, crop_license_plate, merge_nearby_boxes,
-    preprocess_detection_image, preprocess_recognition_batch,
+    CtcDecoder, boxes_from_bitmap, crop_license_plate, group_boxes, merge_nearby_boxes,
+    preprocess_detection_image, preprocess_recognition_batch, sort_boxes,
 };
 
 struct LoadedLprModels {
@@ -118,7 +118,7 @@ impl LprEngine {
     /// Run YOLOv9-256 to locate a license plate inside `image`.
     pub fn detect_plate_box(
         &self,
-        image: &RgbImage,
+        image: &Image,
         threshold: f32,
     ) -> Result<Option<[i32; 4]>, String> {
         self.ensure_loaded()?;
@@ -130,12 +130,7 @@ impl LprEngine {
         let (tensor, x_off, y_off, sx, sy) = preprocess_yolov9(image);
         let inputs = vec![NativeInput::F32 {
             name: "images".to_string(),
-            shape: vec![
-                1,
-                3,
-                LPR_EMBEDDING_SIZE as usize,
-                LPR_EMBEDDING_SIZE as usize,
-            ],
+            shape: vec![1, 3, LPR_EMBEDDING_SIZE, LPR_EMBEDDING_SIZE],
             data: tensor,
         }];
 
@@ -145,8 +140,8 @@ impl LprEngine {
         };
         Ok(decode_yolov9(
             &first.data,
-            image.width(),
-            image.height(),
+            image.width,
+            image.height,
             x_off,
             y_off,
             sx,
@@ -155,13 +150,13 @@ impl LprEngine {
         ))
     }
 
-    /// Run PaddleOCR detection + recognition on a license plate crop.
-    /// Returns `(plate_text, per_char_confidences)`.
+    /// Reads the text on a plate, leaving out any whose average confidence is
+    /// below `options.threshold`, and returns it with that confidence.
     pub fn recognize_plate_crop(
         &self,
-        plate_crop: &RgbImage,
-        enhancement: u32,
-    ) -> Result<Option<(String, Vec<f64>)>, String> {
+        plate: &Image,
+        options: &OcrOptions,
+    ) -> Result<Option<(String, f64)>, String> {
         self.ensure_loaded()?;
         let (det_id, rec_id) = {
             let guard = self.models.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,83 +164,131 @@ impl LprEngine {
             (m.det_id, m.rec_id)
         };
 
-        let (det_tensor, rh, rw) = preprocess_detection_image(plate_crop, 960);
-        let det_inputs = vec![NativeInput::F32 {
+        let (data, rh, rw) = preprocess_detection_image(plate, 960);
+        let inputs = vec![NativeInput::F32 {
             name: "x".to_string(),
             shape: vec![1, 3, rh, rw],
-            data: det_tensor,
+            data,
         }];
-        let det_outputs = self.runner.run_native(det_id, det_inputs)?;
-        let Some(prob_out) = det_outputs.first() else {
+        let outputs = self.runner.run_native(det_id, inputs)?;
+        let Some(probabilities) = outputs.first() else {
             return Ok(None);
         };
-        let map_h = prob_out.shape.get(2).copied().unwrap_or(rh);
-        let map_w = prob_out.shape.get(3).copied().unwrap_or(rw);
+        let map_h = probabilities.shape.get(2).copied().unwrap_or(rh);
+        let map_w = probabilities.shape.get(3).copied().unwrap_or(rw);
+        if probabilities.data.len() < map_h * map_w {
+            return Err("the text detector returned an incomplete map".to_string());
+        }
+        let found = boxes_from_bitmap(&probabilities.data, map_h, map_w, plate.width, plate.height);
+        let mut boxes = merge_nearby_boxes(found);
+        sort_boxes(&mut boxes);
 
-        let raw_boxes = boxes_from_bitmap(
-            &prob_out.data,
-            map_h,
-            map_w,
-            0.3,
-            0.6,
-            1.5,
-            3.0,
-            plate_crop.width(),
-            plate_crop.height(),
-        );
-        let merged = merge_nearby_boxes(raw_boxes, plate_crop.width() as f32);
-
-        let mut text_crops: Vec<RgbImage> = merged
-            .iter()
-            .filter_map(|q| crop_license_plate(plate_crop, q))
-            .collect();
-
-        if text_crops.is_empty() {
-            text_crops.push(plate_crop.clone());
+        let mut plates: Vec<(usize, String, f64)> = Vec::new();
+        for (group_index, group) in group_boxes(&boxes).iter().enumerate() {
+            let crops: Vec<Image> = group
+                .iter()
+                .filter_map(|i| crop_license_plate(plate, &boxes[*i]))
+                .collect();
+            if crops.is_empty() {
+                continue;
+            }
+            if let Some(dir) = options.save_dir {
+                save_crops(dir, group_index, &crops);
+            }
+            let readings = self.read_text(rec_id, &crops, options.enhancement)?;
+            let average = |c: &[f64]| c.iter().sum::<f64>() / c.len().max(1) as f64;
+            let good: Vec<(&Image, &(String, Vec<f64>))> = crops
+                .iter()
+                .zip(&readings)
+                .filter(|(_, (_, c))| average(c) >= options.threshold)
+                .collect();
+            if good.is_empty() {
+                continue;
+            }
+            let texts: Vec<&str> = good.iter().map(|(_, (text, _))| text.as_str()).collect();
+            let confidences: Vec<f64> = good.iter().flat_map(|(_, (_, c))| c.clone()).collect();
+            plates.push((
+                good.iter().map(|(crop, _)| crop.width * crop.height).sum(),
+                apply_replace_rules(&texts.join(" "), options.replace_rules),
+                average(&confidences),
+            ));
         }
 
-        let (rec_batch, rec_h, rec_w) = preprocess_recognition_batch(&text_crops, enhancement);
-        let n = text_crops.len();
-        let rec_inputs = vec![NativeInput::F32 {
+        plates.sort_by(|a, b| {
+            (b.0, b.1.chars().count())
+                .cmp(&(a.0, a.1.chars().count()))
+                .then_with(|| b.2.total_cmp(&a.2))
+        });
+        Ok(plates
+            .into_iter()
+            .next()
+            .map(|(_, text, score)| (text, score))
+            .filter(|(_, score)| *score >= options.threshold))
+    }
+
+    fn read_text(
+        &self,
+        model_id: u64,
+        crops: &[Image],
+        enhancement: u32,
+    ) -> Result<Vec<(String, Vec<f64>)>, String> {
+        let (data, height, width) = preprocess_recognition_batch(crops, enhancement);
+        let inputs = vec![NativeInput::F32 {
             name: "x".to_string(),
-            shape: vec![n, 3, rec_h, rec_w],
-            data: rec_batch,
+            shape: vec![crops.len(), 3, height, width],
+            data,
         }];
-        let rec_outputs = self.runner.run_native(rec_id, rec_inputs)?;
-        let Some(logits_out) = rec_outputs.first() else {
-            return Ok(None);
+        let outputs = self.runner.run_native(model_id, inputs)?;
+        let Some(output) = outputs.first() else {
+            return Ok(Vec::new());
         };
-        let probs = &logits_out.data;
-        let steps = logits_out.shape.get(1).copied().unwrap_or(0);
-        let num_classes = logits_out.shape.get(2).copied().unwrap_or(0);
-        if steps == 0 || num_classes == 0 {
-            return Ok(None);
+        let (Some(&steps), Some(&classes)) = (output.shape.get(1), output.shape.get(2)) else {
+            return Ok(Vec::new());
+        };
+        if steps * classes == 0 {
+            return Ok(Vec::new());
         }
-
         let guard = self.models.lock().unwrap_or_else(|e| e.into_inner());
         let decoder = &guard.as_ref().unwrap().decoder;
-        let mut combined_text = String::new();
-        let mut combined_confs = Vec::new();
-        let stride = steps * num_classes;
-
-        for i in 0..n {
-            if (i + 1) * stride > probs.len() {
-                break;
-            }
-            let (t, c) =
-                decoder.decode_one(&probs[i * stride..(i + 1) * stride], steps, num_classes);
-            combined_text.push_str(&t);
-            combined_confs.extend(c);
-        }
-
-        let cleaned: String = combined_text
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-            .to_uppercase();
-        if cleaned.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some((cleaned, combined_confs)))
+        Ok(output
+            .data
+            .chunks_exact(steps * classes)
+            .map(|probs| decoder.decode_one(probs, steps, classes))
+            .collect())
     }
 }
+
+pub struct OcrOptions<'a> {
+    pub enhancement: u32,
+    pub threshold: f64,
+    pub replace_rules: &'a [(String, String)],
+    pub save_dir: Option<&'a Path>,
+}
+
+pub fn swap_red_blue(image: &mut Image) {
+    for px in image.data.as_chunks_mut::<3>().0 {
+        px.swap(0, 2);
+    }
+}
+
+fn save_crops(dir: &Path, group: usize, crops: &[Image]) {
+    let time = (crate::embeddings::store::now_unix_secs() * 1000.0) as u64;
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        crate::warning!("Can't create {}: {e}", dir.display());
+        return;
+    }
+    for (i, crop) in crops.iter().enumerate() {
+        let mut rgb = crop.clone();
+        swap_red_blue(&mut rgb);
+        let path = dir.join(format!("{time}_{}_{}.jpg", group + 1, i + 1));
+        let (w, h) = (rgb.width as u32, rgb.height as u32);
+        if let Some(rgb) = image::RgbImage::from_raw(w, h, rgb.data)
+            && let Err(e) = rgb.save(&path)
+        {
+            crate::warning!("Can't save {}: {e}", path.display());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

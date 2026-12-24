@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::sync::Mutex;
 
 use ff::{AVCodecID, AVHWDeviceType, AVPixelFormat, AVSampleFormat};
 use ffmpeg_sys_next as ff;
@@ -233,6 +236,70 @@ unsafe fn software_threads(ctx: *mut ff::AVCodecContext) -> Result<Option<AVPixe
     Ok(None)
 }
 
+struct DeviceRef(*mut ff::AVBufferRef);
+
+// SAFETY: AVBufferRef counts references atomically
+unsafe impl Send for DeviceRef {}
+
+impl Drop for DeviceRef {
+    fn drop(&mut self) {
+        // SAFETY: this holds one reference
+        unsafe { ff::av_buffer_unref(&mut self.0) };
+    }
+}
+
+/// Every CUDA device context costs GPU memory, so decoders share one.
+static CUDA_DEVICES: Mutex<BTreeMap<Option<CString>, DeviceRef>> = Mutex::new(BTreeMap::new());
+
+fn shared_cuda_device(device: Option<CString>) -> Result<*mut ff::AVBufferRef, String> {
+    let mut devices = CUDA_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+    let shared = match devices.entry(device) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let opened = open_device(
+                AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA,
+                entry.key().as_deref(),
+            )?;
+            entry.insert(DeviceRef(opened))
+        }
+    };
+    // SAFETY: the map holds a live reference
+    let device_ref = unsafe { ff::av_buffer_ref(shared.0) };
+    if device_ref.is_null() {
+        return Err("out of memory".to_string());
+    }
+    Ok(device_ref)
+}
+
+/// Makes new decoders open their device again, in case it stopped working.
+pub fn forget_shared_devices() {
+    CUDA_DEVICES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+fn open_device(
+    kind: AVHWDeviceType,
+    device: Option<&CStr>,
+) -> Result<*mut ff::AVBufferRef, String> {
+    let mut device_ref: *mut ff::AVBufferRef = ptr::null_mut();
+    // SAFETY: the strings outlive the call, which fills in the reference
+    check(
+        unsafe {
+            ff::av_hwdevice_ctx_create(
+                &mut device_ref,
+                kind,
+                device.map_or(ptr::null(), CStr::as_ptr),
+                ptr::null_mut(),
+                0,
+            )
+        },
+        "can't open the device",
+    )?;
+    Ok(device_ref)
+}
+
 unsafe fn attach_hw(
     ctx: *mut ff::AVCodecContext,
     hwaccel: Hwaccel,
@@ -254,20 +321,14 @@ unsafe fn attach_hw(
     let device = device
         .or(default_device)
         .map(|d| CString::new(d).unwrap_or_default());
-    let mut device_ref: *mut ff::AVBufferRef = ptr::null_mut();
+    let device_ref = if hwaccel == Hwaccel::Cuda {
+        shared_cuda_device(device)?
+    } else {
+        open_device(kind, device.as_deref())?
+    };
 
     // SAFETY: the device reference is handed to the context, which unrefs it
     unsafe {
-        check(
-            ff::av_hwdevice_ctx_create(
-                &mut device_ref,
-                kind,
-                device.as_ref().map_or(ptr::null(), |d| d.as_ptr()),
-                ptr::null_mut(),
-                0,
-            ),
-            "can't open the device",
-        )?;
         (*ctx).hw_device_ctx = device_ref;
         (*ctx).opaque = format as i32 as usize as *mut libc::c_void;
         (*ctx).get_format = Some(get_hw_format);

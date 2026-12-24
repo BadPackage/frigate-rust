@@ -30,7 +30,7 @@ async function breakStatusbar(app: FrigateApp) {
   await app.goto("/");
 }
 
-/** GeneralSettings and the status bar both read profiles, so both throw. */
+/** AccountMenu and the status bar both read profiles, so both throw. */
 async function breakAllDesktopChrome(app: FrigateApp) {
   await app.page.route("**/api/profiles**", (route) =>
     route.fulfill({
@@ -173,7 +173,7 @@ test.describe("Error boundaries - clipboard refused @high", () => {
   test("a refused clipboard write reports the failure", async ({
     frigateApp,
   }) => {
-    // copy-to-clipboard treats a false return from execCommand as a failure
+    // The clipboard helper treats a false return from execCommand as a failure
     // and falls back to a prompt, which Playwright dismisses on its own.
     await frigateApp.page.addInitScript(() => {
       document.execCommand = () => false;
@@ -198,13 +198,46 @@ test.describe("Error boundaries - stale assets @high", () => {
     ],
   });
 
-  test("a missing page chunk asks for a reload", async ({ frigateApp }) => {
+  test("a failed Explore import recovers at the same URL", async ({
+    frigateApp,
+  }) => {
+    await frigateApp.installDefaults({
+      config: { semantic_search: { enabled: true, model: "genai" } },
+    });
+    const { page } = frigateApp;
+    let attempts = 0;
+    await page.route(/\/assets\/Explore-[^/]+\.js(\?.*)?$/, (route) =>
+      ++attempts === 1 ? route.abort("failed") : route.continue(),
+    );
+
+    await frigateApp.goto("/explore?labels=person");
+    await expect(page.locator("#pageRoot input").first()).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page).toHaveURL(/\/explore\?labels=person$/);
+    expect(attempts).toBe(2);
+  });
+
+  test("a persistently missing page chunk offers manual reload after one retry", async ({
+    frigateApp,
+  }) => {
+    let attempts = 0;
     await frigateApp.page.route(
       /\/assets\/Exports-[^/]+\.js(\?.*)?$/,
-      (route) => route.abort("failed"),
+      (route) => {
+        attempts++;
+        return route.abort("failed");
+      },
     );
     await frigateApp.goto("/");
+    const reload = frigateApp.page.waitForEvent(
+      "request",
+      (request) =>
+        request.isNavigationRequest() && request.url().endsWith("/export"),
+    );
     await frigateApp.page.locator('a[href="/export"]').first().click();
+    await reload;
+    await expect.poll(() => attempts).toBe(2);
 
     const panel = frigateApp.page.getByTestId("error-panel");
     await expect(panel).toBeVisible({ timeout: 10_000 });

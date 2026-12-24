@@ -3,7 +3,7 @@ import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer";
 import { Button } from "../ui/button";
 import { FaFlag } from "react-icons/fa";
 import { TimelineType } from "@/types/timeline";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 
 type MobileTimelineDrawerProps = {

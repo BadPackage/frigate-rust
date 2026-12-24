@@ -146,6 +146,8 @@ Referencing a name that no source defines is a config validation error naming th
 
 Tracked object and recording information is managed in a sqlite database at `/config/frigate.db`. If that database is deleted, recordings will be orphaned and will need to be cleaned up manually. They also won't show up in the Media Browser within Home Assistant.
 
+System metrics history is stored separately in `stats.db` in the same directory: averages for the last 24 hours, 7 days, and 30 days. It can be deleted while Frigate is stopped without affecting recordings or tracked objects.
+
 If you are storing your database on a network share (SMB, NFS, etc), you may get a `database is locked` error message on startup. You can customize the location of the database if necessary.
 
 This may need to be in a custom location if network storage is used for the media folder.

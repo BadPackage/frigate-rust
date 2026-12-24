@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isIOS, isMobile } from "react-device-detect";
+import { isIOS, isMobile } from "@/utils/device";
 import { Button } from "../ui/button";
 import { LuZoomIn, LuZoomOut } from "react-icons/lu";
 import { useTranslation } from "react-i18next";

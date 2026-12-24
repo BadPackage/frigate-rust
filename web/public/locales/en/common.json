@@ -171,11 +171,12 @@
   },
   "menu": {
     "system": "System",
-    "systemMetrics": "Health and Metrics",
+    "systemOverview": "System Status",
     "configuration": "Configuration",
     "systemLogs": "Logs",
     "profiles": "Profiles",
     "settings": "Settings",
+    "more": "Menu",
     "configurationEditor": "Configuration Editor",
     "languages": "Languages",
     "language": {
@@ -268,6 +269,7 @@
     "uiPlayground": "UI Playground",
     "features": "Features",
     "faceLibrary": "Face Library",
+    "people": "People",
     "classification": "Classification",
     "chat": "Chat",
     "user": {

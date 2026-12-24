@@ -7,7 +7,7 @@ import React, {
 } from "react";
 import { useApiHost } from "@/api";
 import useSWR from "swr";
-import { isFirefox, isMobile, isSafari } from "react-device-detect";
+import { isFirefox, isMobile, isSafari } from "@/utils/device";
 import { TimelineScrubMode, TimeRange } from "@/types/timeline";
 import { NoThumbSlider } from "../ui/slider";
 import { PREVIEW_FPS, PREVIEW_PADDING, Preview } from "@/types/preview";

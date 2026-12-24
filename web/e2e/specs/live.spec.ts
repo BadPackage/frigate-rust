@@ -103,14 +103,47 @@ test.describe("Live Single Camera — desktop controls @critical", () => {
     );
   });
 
-  test("keyboard shortcut f does not crash", async ({ frigateApp }) => {
+  test("fullscreen requests and releases a screen wake lock", async ({
+    frigateApp,
+  }) => {
+    const { page } = frigateApp;
+    await page.addInitScript(() => {
+      const setFullscreen = (element: Element | null) => {
+        Object.defineProperty(document, "fullscreenElement", {
+          configurable: true,
+          value: element,
+        });
+      };
+      Element.prototype.requestFullscreen = async function () {
+        setFullscreen(this);
+        this.dispatchEvent(new Event("fullscreenchange"));
+      };
+      document.exitFullscreen = async () => {
+        const previous = document.fullscreenElement;
+        setFullscreen(null);
+        previous?.dispatchEvent(new Event("fullscreenchange"));
+      };
+      Object.defineProperty(navigator, "wakeLock", {
+        value: {
+          request: async (type: string) => {
+            document.body.dataset.lock = type;
+            return {
+              release: async () => {
+                document.body.dataset.lock = "released";
+              },
+            };
+          },
+        },
+      });
+    });
     await frigateApp.goto("/");
-    await frigateApp.page.keyboard.press("f");
-    await expect(frigateApp.page.locator("body")).toBeVisible();
-    // Note: headless Chromium rejects fullscreen requests without a user
-    // gesture, so document.fullscreenElement cannot be asserted reliably
-    // in e2e. We assert the keypress doesn't crash the app; real
-    // fullscreen behavior is covered by manual testing.
+    await expect(
+      new LivePage(page, true).cameraCard("front_door").first(),
+    ).toBeVisible();
+    await page.keyboard.press("f");
+    await expect(page.locator("body")).toHaveAttribute("data-lock", "screen");
+    await page.evaluate(() => document.exitFullscreen());
+    await expect(page.locator("body")).toHaveAttribute("data-lock", "released");
   });
 
   test("settings gear opens a dropdown with Stream/Play menu items", async ({
@@ -305,4 +338,50 @@ test.describe("Live camera groups @medium", () => {
       .first();
     await expect(group.locator("svg")).toBeVisible({ timeout: 10_000 });
   });
+});
+
+test("dashboard switches between grid and list and opens review @high", async ({
+  frigateApp,
+}) => {
+  await frigateApp.goto("/");
+  const page = frigateApp.page;
+  const header = page
+    .locator("header")
+    .filter({ has: page.getByRole("button", { name: "Grid view" }) });
+  const grid = header.getByRole("button", { name: "Grid view" });
+  const list = header.getByRole("button", { name: "List view" });
+  await grid.click();
+  await expect(grid).toHaveAttribute("aria-pressed", "true");
+  const first = page.locator("[data-camera]").first();
+  const second = page.locator("[data-camera]").nth(1);
+  await expect(second).toBeVisible();
+  expect((await second.boundingBox())!.x).toBeGreaterThan(
+    (await first.boundingBox())!.x,
+  );
+  await list.click();
+  await expect(list).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => (await second.boundingBox())!.x)
+    .toBe((await first.boundingBox())!.x);
+  await header.getByRole("link", { name: "Review" }).click();
+  await expect(page).toHaveURL(/\/review/);
+});
+
+test("dashboard fits every camera on screen beside the activity feed @high", async ({
+  frigateApp,
+}) => {
+  test.skip(frigateApp.isMobile, "Desktop layout");
+  await frigateApp.goto("/");
+  const page = frigateApp.page;
+  const viewport = page.viewportSize()!;
+  const tiles = page.locator("[data-camera]");
+  await expect(tiles).toHaveCount(3);
+  for (let i = 0; i < 3; i++) {
+    const box = (await tiles.nth(i).boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  }
+  const feed = page.getByRole("complementary", { name: "Activity" });
+  await expect(feed).toBeVisible();
+  await page.getByRole("button", { name: "Activity" }).click();
+  await expect(feed).toBeHidden();
 });

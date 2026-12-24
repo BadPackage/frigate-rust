@@ -2663,6 +2663,17 @@ paths:
           schema:
             type: string
             title: Keys
+        - name: range
+          in: query
+          required: false
+          description: Long-term averages to return instead of the last 20 minutes.
+          schema:
+            type: string
+            enum:
+              - day
+              - week
+              - month
+            title: Range
       responses:
         '200':
           description: Successful Response
@@ -5865,6 +5876,37 @@ paths:
         - Media
       summary: Camera Ptz Info
       operationId: camera_ptz_info__camera_name__ptz_info_get
+      parameters:
+        - name: camera_name
+          in: path
+          required: true
+          schema:
+            anyOf:
+              - type: string
+              - type: 'null'
+            title: Camera Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateUserAuth: []
+      x-required-role: camera
+      description: '**Access:** Authenticated user with access to the referenced camera.'
+  /{camera_name}/people:
+    get:
+      tags:
+        - Media
+      summary: Camera People
+      operationId: camera_people__camera_name__people_get
       parameters:
         - name: camera_name
           in: path

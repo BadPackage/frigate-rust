@@ -14,7 +14,7 @@ import Heading from "@/components/ui/heading";
 import { cn } from "@/lib/utils";
 import { Event } from "@/types/event";
 import { useApiHost } from "@/api";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import ActivityIndicator from "../indicators/activity-indicator";
 
 type ImagePickerProps = {

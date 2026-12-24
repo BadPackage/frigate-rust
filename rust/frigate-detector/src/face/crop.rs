@@ -87,7 +87,7 @@ pub fn i420_crop_to_rgb(
     Ok((out, clamped))
 }
 
-pub(super) fn crop_rgb(src: &Image, bbox: [i32; 4]) -> Image {
+pub(crate) fn crop_rgb(src: &Image, bbox: [i32; 4]) -> Image {
     let x1 = bbox[0].clamp(0, src.width as i32) as usize;
     let y1 = bbox[1].clamp(0, src.height as i32) as usize;
     let x2 = bbox[2].clamp(0, src.width as i32) as usize;

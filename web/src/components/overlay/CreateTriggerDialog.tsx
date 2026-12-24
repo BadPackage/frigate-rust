@@ -38,7 +38,7 @@ import { Trigger, TriggerAction, TriggerType } from "@/types/trigger";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "../ui/textarea";
 import { useCameraFriendlyName } from "@/hooks/use-camera-friendly-name";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { cn } from "@/lib/utils";
 import {
   MobilePage,

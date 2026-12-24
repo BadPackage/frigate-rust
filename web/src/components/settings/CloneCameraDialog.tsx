@@ -11,7 +11,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useTranslation } from "react-i18next";
 import useSWR, { mutate as swrMutate } from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 
 import {
@@ -384,7 +384,7 @@ export default function CloneCameraDialog({
         config.cameras?.[cam]?.friendly_name ?? cam;
 
       const extractError = (error: unknown) =>
-        (axios.isAxiosError(error) &&
+        (apiClient.isApiError(error) &&
           (error.response?.data?.message || error.response?.data?.detail)) ||
         (error instanceof Error ? error.message : "Unknown error");
 
@@ -414,7 +414,7 @@ export default function CloneCameraDialog({
         try {
           for (const payload of payloads) {
             try {
-              await axios.put("config/set", {
+              await apiClient.put("config/set", {
                 requires_restart: payload.needsRestart ? 1 : 0,
                 update_topic: payload.updateTopic,
                 config_data: buildConfigDataForPath(
@@ -482,7 +482,7 @@ export default function CloneCameraDialog({
           let cameraError: string | undefined;
           for (const payload of payloads) {
             try {
-              await axios.put("config/set", {
+              await apiClient.put("config/set", {
                 requires_restart: payload.needsRestart ? 1 : 0,
                 update_topic: payload.updateTopic,
                 config_data: buildConfigDataForPath(

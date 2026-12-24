@@ -9,7 +9,7 @@ import {
 import ActivityIndicator from "../indicators/activity-indicator";
 import { GpuInfo, Nvinfo, Vainfo } from "@/types/stats";
 import { Button } from "../ui/button";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 
@@ -33,11 +33,15 @@ export default function GPUInfoDialog({
   );
 
   const onCopyInfo = async () => {
-    copy(
+    const copied = await copy(
       JSON.stringify(gpuType == "vainfo" ? vainfo : nvinfo)
         .replace(/\\t/g, "\t")
         .replace(/\\n/g, "\n"),
     );
+    if (!copied) {
+      toast.error(t("error.copyFailed", { ns: "common" }));
+      return;
+    }
     toast.success(t("general.hardwareInfo.gpuInfo.toast.success"));
   };
 

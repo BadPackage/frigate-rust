@@ -1,3 +1,4 @@
+import { setPath } from "@/utils/configData";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { StatusBarMessagesContext } from "@/context/statusbar-context";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { zodResolver } from "@hookform/resolvers/zod";
-import axios from "axios";
+import apiClient from "@/api/client";
 import {
   useCallback,
   useContext,
@@ -48,14 +49,12 @@ import { useTranslation } from "react-i18next";
 import { useDateLocale } from "@/hooks/use-date-locale";
 import { useDocDomain } from "@/hooks/use-doc-domain";
 import { isPWA } from "@/utils/isPWA";
-import { isIOS } from "react-device-detect";
+import { isIOS } from "@/utils/device";
 import { CameraNameLabel } from "@/components/camera/FriendlyNameLabel";
 import CustomSuspensionDialog from "@/components/overlay/dialog/CustomSuspensionDialog";
 import { useIsAdmin } from "@/hooks/use-is-admin";
 import { cn } from "@/lib/utils";
-import cloneDeep from "lodash/cloneDeep";
-import isEqual from "lodash/isEqual";
-import set from "lodash/set";
+import { isEqual } from "@/utils/isEqual";
 import type { ConfigSectionData, JsonObject } from "@/types/configForm";
 import { sanitizeSectionData } from "@/utils/configUtil";
 import { isReplayCamera } from "@/utils/cameraUtil";
@@ -264,10 +263,10 @@ export default function NotificationsSettingsExtras({
     if (!baseData) {
       return;
     }
-    const nextData = cloneDeep(baseData);
+    const nextData = structuredClone(baseData);
     const normalizedEmail = watchEmail?.trim() ? watchEmail : null;
-    set(nextData, "enabled", Boolean(watchAllEnabled));
-    set(nextData, "email", normalizedEmail);
+    setPath(nextData, "enabled", Boolean(watchAllEnabled));
+    setPath(nextData, "email", normalizedEmail);
     formContext.onFormDataChange(nextData as ConfigSectionData);
   }, [config, formContext, watchAllEnabled, watchEmail]);
 
@@ -329,10 +328,10 @@ export default function NotificationsSettingsExtras({
         return;
       }
 
-      const nextNotifications = cloneDeep(
+      const nextNotifications = structuredClone(
         currentNotifications as JsonObject,
       ) as JsonObject;
-      set(nextNotifications, "enabled", desiredEnabled);
+      setPath(nextNotifications, "enabled", desiredEnabled);
       const sanitizedNotifications = sanitizeSectionData(
         nextNotifications as ConfigSectionData,
         ["enabled_in_config", "email", "ttl"],
@@ -394,7 +393,7 @@ export default function NotificationsSettingsExtras({
           applicationServerKey: publicKey,
         })
         .then((pushSubscription) => {
-          axios
+          apiClient
             .post("notifications/register", {
               sub: pushSubscription,
             })

@@ -1,3 +1,4 @@
+import { resolveCameraName } from "@/hooks/use-camera-friendly-name";
 import {
   useAudioLiveTranscription,
   useAudioState,
@@ -11,6 +12,7 @@ import {
 } from "@/api/ws";
 import CameraFeatureToggle from "@/components/dynamic/CameraFeatureToggle";
 import FilterSwitch from "@/components/filter/FilterSwitch";
+import PersonTrackingOverlay from "@/components/overlay/PersonTrackingOverlay";
 import LivePlayer from "@/components/player/LivePlayer";
 import StreamTechnologySelect from "@/components/player/StreamTechnologySelect";
 import LiveStreamSelect from "@/components/player/LiveStreamSelect";
@@ -49,7 +51,7 @@ import {
   isMobile,
   isTablet,
   useMobileOrientation,
-} from "react-device-detect";
+} from "@/utils/device";
 import {
   FaCog,
   FaCompress,
@@ -72,6 +74,8 @@ import {
   LuEarOff,
   LuExternalLink,
   LuHistory,
+  LuFilm,
+  LuFootprints,
   LuInfo,
   LuPictureInPicture,
   LuPower,
@@ -98,7 +102,7 @@ import { useSessionPersistence } from "@/hooks/use-session-persistence";
 import { useUserPersistence } from "@/hooks/use-user-persistence";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { useIsAdmin } from "@/hooks/use-is-admin";
@@ -163,11 +167,22 @@ export default function LiveCameraView({
   const preferencesLoaded =
     streamNameLoaded && userPreferredLiveModeLoaded && forceLowBandwidthLoaded;
 
+  const [personTracking, setPersonTracking] = useUserPersistence<boolean>(
+    `${camera.name}-person-tracking`,
+    false,
+  );
+
   const [mic, setMic] = useState(false);
   const [debug, setDebug] = useState(false);
   // error fallback latches, layered on top in preferredLiveMode
   const [webRTC, setWebRTC] = useState(false);
+  const [mseFallback, setMseFallback] = useState(false);
   const [lowBandwidth, setLowBandwidth] = useState(false);
+  const clearFallback = useCallback(() => {
+    setWebRTC(false);
+    setMseFallback(false);
+    setLowBandwidth(false);
+  }, []);
 
   const liveStreams = useMemo(
     () => Object.values(camera.live.streams || {}),
@@ -468,16 +483,21 @@ export default function LiveCameraView({
       return "jsmpeg";
     }
 
-    if (
-      !("MediaSource" in window || "ManagedMediaSource" in window) &&
-      isWebRTCAvailable
-    ) {
+    const mseSupported =
+      "MediaSource" in window || "ManagedMediaSource" in window;
+
+    if (mseFallback && isRestreamed && mseSupported) {
+      return "mse";
+    }
+
+    if (!mseSupported && isWebRTCAvailable) {
       return "webrtc";
     }
 
     return resolvedUserMode;
   }, [
     lowBandwidth,
+    mseFallback,
     forceLowBandwidth,
     mic,
     talkAvailable,
@@ -490,17 +510,15 @@ export default function LiveCameraView({
 
   // A latched error fallback would keep overriding the user's new choice.
   useEffect(() => {
-    setWebRTC(false);
-    setLowBandwidth(false);
-  }, [userPreferredLiveMode, streamName, forceLowBandwidth]);
+    clearFallback();
+  }, [userPreferredLiveMode, streamName, forceLowBandwidth, clearFallback]);
 
   // A fallback chosen before the verdict arrived was made on incomplete info.
   useEffect(() => {
     if (!webRTCVerdictPending) {
-      setWebRTC(false);
-      setLowBandwidth(false);
+      clearFallback();
     }
-  }, [webRTCVerdictPending]);
+  }, [webRTCVerdictPending, clearFallback]);
 
   const toggleMic = () => {
     setMic(!mic);
@@ -622,23 +640,42 @@ export default function LiveCameraView({
           return;
         }
 
-        // WebRTC can now be the user's own choice, so the fallback flag no
-        // longer implies untried: hopping to the mode that just failed sticks.
-        if (preferredLiveMode !== "webrtc" && webRTCUsable) {
+        const mseSupported =
+          "MediaSource" in window || "ManagedMediaSource" in window;
+        if (
+          preferredLiveMode === "webrtc" &&
+          !webRTC &&
+          isRestreamed &&
+          mseSupported
+        ) {
+          setMseFallback(true);
+        } else if (
+          preferredLiveMode !== "webrtc" &&
+          !mseFallback &&
+          webRTCUsable
+        ) {
           setWebRTC(true);
         } else {
           setWebRTC(false);
+          setMseFallback(false);
           setLowBandwidth(true);
         }
       }
     },
-    [autoHandleError, preferredLiveMode, webRTCUsable],
+    [
+      autoHandleError,
+      preferredLiveMode,
+      webRTC,
+      mseFallback,
+      isRestreamed,
+      webRTCUsable,
+    ],
   );
 
   const resetStream = useCallback(() => {
-    setLowBandwidth(false);
+    clearFallback();
     resetAutoStream();
-  }, [resetAutoStream]);
+  }, [clearFallback, resetAutoStream]);
 
   const handleMicrophoneError = useCallback(
     (error: TwoWayTalkError) => {
@@ -668,7 +705,7 @@ export default function LiveCameraView({
           className={
             fullscreen
               ? `absolute top-1 right-32 z-40 ${isMobile ? "landscape:top-auto landscape:right-auto landscape:bottom-1 landscape:left-2" : ""}`
-              : `flex h-12 w-full flex-row items-center justify-between ${isMobile ? "landscape:h-full landscape:w-12 landscape:flex-col" : ""}`
+              : `mb-2 flex min-h-12 w-full flex-row items-center justify-between gap-2 border-b border-secondary-highlight pb-2 ${isMobile ? "landscape:h-full landscape:w-12 landscape:flex-col" : ""}`
           }
         >
           {!fullscreen ? (
@@ -712,9 +749,28 @@ export default function LiveCameraView({
                   </div>
                 )}
               </Button>
+              {isDesktop && (
+                <Button
+                  asChild
+                  size="sm"
+                  className="hidden gap-2 rounded-lg lg:flex"
+                >
+                  <Link
+                    to={`/review?cameras=${encodeURIComponent(camera.name)}`}
+                  >
+                    <LuFilm className="size-4" />
+                    {t("menu.review", { ns: "common" })}
+                  </Link>
+                </Button>
+              )}
             </div>
           ) : (
             <div />
+          )}
+          {!fullscreen && isDesktop && (
+            <h1 className="hidden min-w-0 truncate px-3 text-lg font-semibold tracking-tight smart-capitalize xl:block">
+              {resolveCameraName(config, camera)}
+            </h1>
           )}
           <div
             className={`flex flex-row items-center gap-2 *:rounded-lg ${isMobile ? "landscape:flex-col" : ""}`}
@@ -768,6 +824,21 @@ export default function LiveCameraView({
                     setPip(false);
                   }
                 }}
+                disabled={!cameraEnabled || debug}
+              />
+            )}
+            {camera.objects.track.includes("person") && (
+              <CameraFeatureToggle
+                className="p-2 md:p-0"
+                variant={fullscreen ? "overlay" : "primary"}
+                Icon={LuFootprints}
+                isActive={personTracking ?? false}
+                title={
+                  personTracking
+                    ? t("personTracking.disable")
+                    : t("personTracking.enable")
+                }
+                onClick={() => setPersonTracking(!personTracking)}
                 disabled={!cameraEnabled || debug}
               />
             )}
@@ -928,10 +999,15 @@ export default function LiveCameraView({
                   containerRef={containerRef}
                   setFullResolution={setFullResolution}
                   onError={handleError}
-                  onResetLiveMode={() => setLowBandwidth(false)}
+                  onResetLiveMode={clearFallback}
                   onHealthSample={autoSelected ? onHealthSample : undefined}
                   streamAuto={autoSelected}
                   onMicrophoneError={handleMicrophoneError}
+                  pictureOverlay={
+                    personTracking && (
+                      <PersonTrackingOverlay camera={camera.name} />
+                    )
+                  }
                 />
               </div>
             </TransformComponent>
@@ -1072,13 +1148,13 @@ function FrigateCameraFeatures({
 
   const createEvent = useCallback(async () => {
     try {
-      const response = await axios.post(
-        `events/${camera.name}/on_demand/create`,
-        {
-          include_recording: true,
-          duration: null,
-        },
-      );
+      const response = await apiClient.post<{
+        success: boolean;
+        event_id: string;
+      }>(`events/${camera.name}/on_demand/create`, {
+        include_recording: true,
+        duration: null,
+      });
 
       if (response.data.success) {
         recordingEventIdRef.current = response.data.event_id;
@@ -1111,7 +1187,7 @@ function FrigateCameraFeatures({
     }
     try {
       if (recordingEventIdRef.current) {
-        axios.put(`events/${recordingEventIdRef.current}/end`, {
+        apiClient.put(`events/${recordingEventIdRef.current}/end`, {
           end_time: Math.ceil(Date.now() / 1000),
         });
         recordingEventIdRef.current = null;

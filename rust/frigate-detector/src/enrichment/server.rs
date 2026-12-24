@@ -185,7 +185,7 @@ fn dispatch(
             wav_bytes,
         } => {
             let wav = read_payload(stream, wav_bytes, "WAV")?;
-            let device = non_empty_or(device, "CPU");
+            let device = non_empty_or(device, "AUTO");
             let model_size = non_empty_or(model_size, "small");
             respond(
                 registry.whisper.transcribe_wav(WhisperWavRequest {
@@ -220,7 +220,7 @@ fn dispatch(
                 .map(|b| f32::from_le_bytes(*b))
                 .collect();
             let prompt = prompt.unwrap_or_default();
-            let device = non_empty_or(device, "CPU");
+            let device = non_empty_or(device, "AUTO");
             let model_size = non_empty_or(model_size, "auto");
             respond(
                 registry
@@ -373,6 +373,21 @@ fn dispatch(
             },
             Vec::new(),
         ),
+        Request::StatePeople { camera } => {
+            let state = registry.state.people(&camera);
+            let found = state.is_some();
+            let (frame_time, people, remembered) = state.unwrap_or_default();
+            (
+                ResponseHeader::StatePeople {
+                    ok: true,
+                    found,
+                    frame_time,
+                    people,
+                    remembered,
+                },
+                Vec::new(),
+            )
+        }
         Request::StateLiveObjects { camera } => match registry.state.live_objects(&camera) {
             Some((frame_time, objects)) => (
                 ResponseHeader::StateLiveObjects {

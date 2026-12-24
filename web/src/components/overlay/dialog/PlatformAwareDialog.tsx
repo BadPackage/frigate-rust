@@ -21,7 +21,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import type { JSX } from "react";
 import { useRef } from "react";
 

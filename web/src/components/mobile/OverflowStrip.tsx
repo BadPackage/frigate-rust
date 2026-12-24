@@ -1,5 +1,5 @@
 import { ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { HiDotsHorizontal } from "react-icons/hi";
 import { IoClose } from "react-icons/io5";
 import { Button } from "../ui/button";
@@ -26,6 +26,7 @@ export default function OverflowStrip({
   showLessLabel,
 }: OverflowStripProps) {
   const [expanded, setExpanded] = useState(false);
+  const present = useAnimatedPresence(expanded, 200);
   // null => all items fit, render them all with no kebab; a number => only
   // that many fit alongside the kebab
   const [visibleCount, setVisibleCount] = useState<number | null>(null);
@@ -134,34 +135,31 @@ export default function OverflowStrip({
           onClick={() => setExpanded(false)}
         />
       )}
-      <AnimatePresence>
-        {expanded && (
-          <motion.div
-            key="overflow-overlay"
-            className="absolute inset-x-0 top-0 z-30 bg-background py-1 shadow-lg"
-            initial={{ clipPath: "inset(0 100% 0 0)" }}
-            animate={{ clipPath: "inset(0 0% 0 0)" }}
-            exit={{ clipPath: "inset(0 100% 0 0)" }}
-            transition={{ duration: 0.2, ease: "easeInOut" }}
+      {present && (
+        <div
+          inert={!expanded}
+          style={{
+            animation: `${expanded ? "reveal-strip" : "hide-strip"} 200ms ease-in-out both`,
+          }}
+          className="absolute inset-x-0 top-0 z-30 bg-background py-1 shadow-lg"
+        >
+          {/* a tap on any item bubbles up and collapses the panel */}
+          <div
+            className={cn("flex flex-wrap items-center", gapClassName)}
+            onClick={() => setExpanded(false)}
           >
-            {/* a tap on any item bubbles up and collapses the panel */}
-            <div
-              className={cn("flex flex-wrap items-center", gapClassName)}
-              onClick={() => setExpanded(false)}
+            {items}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto shrink-0 px-2 text-secondary-foreground"
+              aria-label={showLessLabel}
             >
-              {items}
-              <Button
-                variant="ghost"
-                size="sm"
-                className="ml-auto shrink-0 px-2 text-secondary-foreground"
-                aria-label={showLessLabel}
-              >
-                <IoClose className="size-5" />
-              </Button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+              <IoClose className="size-5" />
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

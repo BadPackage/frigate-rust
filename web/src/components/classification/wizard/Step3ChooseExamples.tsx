@@ -2,13 +2,13 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Step1FormData } from "./Step1NameAndDefine";
 import { Step2FormData } from "./Step2StateArea";
 import useSWR from "swr";
 import { baseUrl } from "@/api/baseUrl";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -134,7 +134,7 @@ export default function Step3ChooseExamples({
         } as { objects: string[]; classification_type: string };
       }
 
-      await axios.put("/config/set", {
+      await apiClient.put("/config/set", {
         requires_restart: 0,
         update_topic: `config/classification/custom/${step1Data.modelName}`,
         config_data: {
@@ -149,7 +149,7 @@ export default function Step3ChooseExamples({
       const categorizePromises = Object.entries(classifications).map(
         ([imageName, className]) => {
           if (!className) return Promise.resolve();
-          return axios.post(
+          return apiClient.post(
             `/classification/${step1Data.modelName}/dataset/categorize`,
             {
               training_file: imageName,
@@ -164,7 +164,7 @@ export default function Step3ChooseExamples({
       // For object models, unselected images are assigned to "none" so they're already categorized
       if (step1Data.modelType === "state") {
         try {
-          const trainImagesResponse = await axios.get<string[]>(
+          const trainImagesResponse = await apiClient.get<string[]>(
             `/classification/${step1Data.modelName}/train`,
           );
           const remainingTrainImages = trainImagesResponse.data || [];
@@ -175,7 +175,7 @@ export default function Step3ChooseExamples({
           );
 
           if (unselectedImages.length > 0) {
-            await axios.post(
+            await apiClient.post(
               `/classification/${step1Data.modelName}/train/delete`,
               {
                 ids: unselectedImages,
@@ -196,7 +196,7 @@ export default function Step3ChooseExamples({
       const emptyFolderPromises = step1Data.classes
         .filter((className) => !classesWithImages.has(className))
         .map((className) =>
-          axios.post(
+          apiClient.post(
             `/classification/${step1Data.modelName}/dataset/${className}/create`,
           ),
         );
@@ -215,7 +215,7 @@ export default function Step3ChooseExamples({
           : allStatesHaveExamplesForTraining && classesWithImages.size >= 2;
 
       if (shouldTrain) {
-        await axios.post(`/classification/${step1Data.modelName}/train`);
+        await apiClient.post(`/classification/${step1Data.modelName}/train`);
 
         toast.success(t("wizard.step3.trainingStarted"), {
           closeButton: true,
@@ -269,14 +269,14 @@ export default function Step3ChooseExamples({
       try {
         await processClassificationsAndTrain(newClassifications);
       } catch (error) {
-        const axiosError = error as {
+        const apiError = error as {
           response?: { data?: { message?: string; detail?: string } };
           message?: string;
         };
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
-          axiosError.message ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
+          apiError.message ||
           "Failed to classify images";
 
         toast.error(
@@ -317,7 +317,7 @@ export default function Step3ChooseExamples({
           cameras[area.camera] = area.crop;
         });
 
-        await axios.post("/classification/generate_examples/state", {
+        await apiClient.post("/classification/generate_examples/state", {
           model_name: step1Data.modelName,
           cameras,
         });
@@ -330,7 +330,7 @@ export default function Step3ChooseExamples({
 
         // For now, use all enabled cameras
         // TODO: In the future, we might want to let users select specific cameras
-        await axios.post("/classification/generate_examples/object", {
+        await apiClient.post("/classification/generate_examples/object", {
           model_name: step1Data.modelName,
           label: step1Data.objectLabel,
         });
@@ -343,14 +343,14 @@ export default function Step3ChooseExamples({
       setCacheKey(Date.now());
       await refreshTrainImages();
     } catch (error) {
-      const axiosError = error as {
+      const apiError = error as {
         response?: { data?: { message?: string; detail?: string } };
         message?: string;
       };
       const errorMessage =
-        axiosError.response?.data?.message ||
-        axiosError.response?.data?.detail ||
-        axiosError.message ||
+        apiError.response?.data?.message ||
+        apiError.response?.data?.detail ||
+        apiError.message ||
         "Failed to generate examples";
 
       toast.error(
@@ -373,14 +373,14 @@ export default function Step3ChooseExamples({
     try {
       await processClassificationsAndTrain(imageClassifications);
     } catch (error) {
-      const axiosError = error as {
+      const apiError = error as {
         response?: { data?: { message?: string; detail?: string } };
         message?: string;
       };
       const errorMessage =
-        axiosError.response?.data?.message ||
-        axiosError.response?.data?.detail ||
-        axiosError.message ||
+        apiError.response?.data?.message ||
+        apiError.response?.data?.detail ||
+        apiError.message ||
         "Failed to classify images";
 
       toast.error(

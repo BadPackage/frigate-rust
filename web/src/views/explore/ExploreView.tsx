@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { isDesktop, isIOS, isMobileOnly, isSafari } from "react-device-detect";
+import { isDesktop, isIOS, isMobileOnly, isSafari } from "@/utils/device";
 import useSWR from "swr";
 import { useApiHost } from "@/api";
 import { cn } from "@/lib/utils";

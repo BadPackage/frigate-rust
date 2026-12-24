@@ -19,6 +19,7 @@ use retina::rtp::PacketMeta;
 use retina::testutil::DepacketizeBuf;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::OwnedReadHalf;
+use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
@@ -38,6 +39,7 @@ const MAX_LINE: usize = 8192;
 const MAX_LINES: usize = 100;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub enum Publish {
     Tracks(Arc<Tracks>),
@@ -270,7 +272,7 @@ impl Connection {
                     match incoming {
                         Incoming::Request(request) => {
                             let response = self.handle(request).await;
-                            write.write_all(&response).await.map_err(|e| e.to_string())?;
+                            send(&mut write, &response).await?;
                         }
                         Incoming::Data(channel, data) => self.received(channel, data).await?,
                     }
@@ -278,10 +280,10 @@ impl Connection {
                 result = recv_frame(&mut self.play), if playing => {
                     let Some(frame) = result? else { continue };
                     let play = self.play.as_mut().expect("playing without a session");
-                    let packets = play.packetize(&frame);
+                    let packets = play.packetize(&frame)?;
 
                     if !packets.is_empty() {
-                        write.write_all(&packets).await.map_err(|e| e.to_string())?;
+                        send(&mut write, &packets).await?;
                     }
                 }
             }
@@ -546,6 +548,13 @@ impl Connection {
     }
 }
 
+async fn send(write: &mut OwnedWriteHalf, data: &[u8]) -> Result<(), String> {
+    tokio::time::timeout(SEND_TIMEOUT, write.write_all(data))
+        .await
+        .map_err(|_| "the player stopped taking data".to_string())?
+        .map_err(|e| e.to_string())
+}
+
 async fn recv_frame(play: &mut Option<Play>) -> Result<Option<Arc<Frame>>, String> {
     let Some(play) = play else {
         return std::future::pending().await;
@@ -563,29 +572,27 @@ async fn recv_frame(play: &mut Option<Play>) -> Result<Option<Arc<Frame>>, Strin
 }
 
 impl Play {
-    fn packetize(&mut self, frame: &Frame) -> Vec<u8> {
-        let Some(writer) = self.writers.get_mut(&frame.kind) else {
-            return Vec::new();
-        };
-
-        // the SDP the player got describes these codecs, so a source that
-        // reconnected with others can't continue here
-        let same_codec = |kind| {
-            frame.tracks.get(kind).map(|t| t.codec) == self.tracks.get(kind).map(|t| t.codec)
-        };
-
-        if !same_codec(Kind::Video) || !same_codec(Kind::Audio) {
-            return Vec::new();
+    fn packetize(&mut self, frame: &Frame) -> Result<Vec<u8>, String> {
+        // the SDP the player got describes these codecs, so it has to connect
+        // again when the source comes back with others
+        if self.writers.keys().any(|&kind| {
+            frame.tracks.get(kind).map(|t| t.codec) != self.tracks.get(kind).map(|t| t.codec)
+        }) {
+            return Err("the stream's codecs changed".to_string());
         }
+
+        let Some(writer) = self.writers.get_mut(&frame.kind) else {
+            return Ok(Vec::new());
+        };
 
         if frame.kind == Kind::Video {
             if self.need_key && !frame.key {
-                return Vec::new();
+                return Ok(Vec::new());
             }
 
             self.need_key = false;
         } else if self.need_key && self.tracks.video.is_some() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let track = frame.track();
@@ -640,7 +647,7 @@ impl Play {
             }
         }
 
-        out
+        Ok(out)
     }
 }
 
@@ -1204,6 +1211,58 @@ mod tests {
             .unwrap();
         let (server, _) = listener.accept().await.unwrap();
         (client, server.into_split().0)
+    }
+
+    #[tokio::test]
+    async fn a_player_is_disconnected_when_its_codecs_change() {
+        let hub = Hub::new(Arc::new(crate::hub::Context::new(
+            tokio::runtime::Handle::current(),
+            "ffmpeg".into(),
+            crate::config::Hwaccel::None,
+            None,
+            None,
+            Duration::from_secs(1),
+        )));
+        let track = |codec| Track {
+            codec,
+            clock_rate: 90_000,
+            channels: 1,
+            video: None,
+            audio: None,
+        };
+        let tracks = |video, audio: Option<Codec>| {
+            Arc::new(Tracks {
+                session: 1,
+                video: Some(track(video)),
+                audio: audio.map(track),
+            })
+        };
+        let frame = |tracks: Arc<Tracks>| Frame {
+            tracks,
+            kind: Kind::Video,
+            pts: 0,
+            cts: 0,
+            key: true,
+            data: Bytes::from_static(&[0, 0, 0, 2, 0x65, 1]),
+            wall: 0.0,
+        };
+        let mut play = Play {
+            sub: hub.set("front", vec![]).subscribe("rtsp"),
+            tracks: tracks(Codec::H264, Some(Codec::Aac)),
+            channels: HashMap::new(),
+            writers: HashMap::from([(Kind::Video, RtpWriter::new(0, 96))]),
+            timelines: HashMap::new(),
+            playing: true,
+            need_key: true,
+        };
+
+        let same = play.packetize(&frame(tracks(Codec::H264, Some(Codec::Aac))));
+        assert!(!same.unwrap().is_empty());
+        // this player didn't ask for the audio
+        assert!(play.packetize(&frame(tracks(Codec::H264, None))).is_ok());
+        assert!(play.packetize(&frame(tracks(Codec::H265, None))).is_err());
+        play.writers.insert(Kind::Audio, RtpWriter::new(2, 97));
+        assert!(play.packetize(&frame(tracks(Codec::H264, None))).is_err());
     }
 
     #[tokio::test]

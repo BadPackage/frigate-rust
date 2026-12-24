@@ -10,17 +10,24 @@ import { formatUnixTimestampToDateTime } from "@/utils/dateUtil";
 type SystemGraphProps = {
   name?: string;
   unit: string;
+  colors?: string[];
+  showSeconds?: boolean;
   threshold?: Threshold;
   dataLabels?: string[];
   updateTimes: number[];
-  data: { name: string; data: { x: number; y: string | number }[] }[];
+  data: {
+    name: string;
+    data: { x: number; y: string | number; detail?: string }[];
+  }[];
 };
 
-const colors = ["var(--color-selected)", "#a855f7", "#e59521"];
+const defaultColors = ["var(--color-selected)", "#a855f7", "#e59521"];
 
 export function SystemGraph({
   name,
   unit,
+  colors = defaultColors,
+  showSeconds = false,
   threshold,
   dataLabels,
   updateTimes,
@@ -35,29 +42,40 @@ export function SystemGraph({
   const [cursor, setCursor] = useState<number>();
   const count = updateTimes.length;
   const index = Math.min(cursor ?? count - 1, count - 1);
+  const showDate = updateTimes[count - 1] - updateTimes[0] > 43200;
   const time = (i: number) =>
     updateTimes[i]
       ? formatUnixTimestampToDateTime(updateTimes[i], {
           timezone: config?.ui.timezone,
           locale,
-          date_format: t(`time.formattedTimestampHourMinute.${timeFormat}`, {
-            ns: "common",
-          }),
+          date_format: showDate
+            ? t(`time.formattedTimestampMonthDayHourMinute.${timeFormat}`, {
+                ns: "common",
+              })
+            : showSeconds
+              ? t(`time.formattedTimestampHourMinuteSecond.${timeFormat}`, {
+                  ns: "common",
+                })
+              : t(`time.formattedTimestampHourMinute.${timeFormat}`, {
+                  ns: "common",
+                }),
         })
       : "";
   const series = data.map(({ name: label, data: points }, i) => ({
     label: dataLabels ? t("cameras.label." + dataLabels[i]) : (name ?? label),
     points: points
-      .map(({ x, y }) => ({ x, y: Number(y) }))
+      .map(({ x, y, detail }) => ({ x, y: Number(y), detail }))
       .filter((p) => Number.isFinite(p.y)),
   }));
+  const values = series.flatMap((s) => s.points.map((p) => p.y));
+  const min = Math.min(0, ...values);
   const max = Math.max(
     1,
     unit === "%" && threshold ? threshold.warning : 0,
-    ...series.flatMap((s) => s.points.map((p) => p.y)),
+    ...values,
   );
   const x = (i: number) => ((i + 0.5) * 100) / count;
-  const y = (value: number) => 98 - (96 * value) / max;
+  const y = (value: number) => 98 - (96 * (value - min)) / (max - min);
   const color = (value: number, i: number) =>
     !threshold
       ? colors[i]
@@ -70,9 +88,10 @@ export function SystemGraph({
     <div className="space-y-2 mb-3 text-xs tabular-nums last:mb-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {series.map(({ label, points }, i) => {
-          const value = points.find((p) => p.x === index)?.y;
+          const point = points.find((p) => p.x === index);
+          const value = point?.y;
           return (
-            <div key={label} className="flex items-center gap-1.5">
+            <div key={label} className="flex flex-wrap items-center gap-1.5">
               <span
                 className="size-2 rounded-full"
                 style={{ backgroundColor: color(value ?? 0, i) }}
@@ -81,6 +100,9 @@ export function SystemGraph({
               <strong className="text-sm font-semibold">
                 {value == null ? "–" : Number(value.toFixed(2)) + unit}
               </strong>
+              {point?.detail && (
+                <span className="text-muted-foreground">{point.detail}</span>
+              )}
             </div>
           );
         })}
@@ -108,7 +130,7 @@ export function SystemGraph({
           aria-hidden
         >
           <path
-            d="M0 50H100"
+            d={`M0 ${min < 0 ? y(0) : 50}H100`}
             className="stroke-secondary"
             strokeDasharray="3 3"
             vectorEffect="non-scaling-stroke"
@@ -122,9 +144,13 @@ export function SystemGraph({
                     <rect
                       key={p.x}
                       x={x(p.x) - width / 2}
-                      y={y(p.y)}
+                      y={min < 0 ? Math.min(y(0), y(p.y)) : y(p.y)}
                       width={width}
-                      height={100 - y(p.y)}
+                      height={
+                        min < 0
+                          ? Math.max(1, Math.abs(y(0) - y(p.y)))
+                          : 100 - y(p.y)
+                      }
                       rx={0.25}
                       fill={color(p.y, i)}
                     />
@@ -158,6 +184,14 @@ export function SystemGraph({
         <span>{time(0)}</span>
         {cursor !== undefined ? (
           <span className="text-primary">{time(index)}</span>
+        ) : min < 0 ? (
+          <span>
+            {t("signedScale", {
+              min: Number(min.toFixed(2)),
+              max: Number(max.toFixed(2)),
+              unit,
+            })}
+          </span>
         ) : (
           <span>{t("scale", { value: Number(max.toFixed(2)), unit })}</span>
         )}

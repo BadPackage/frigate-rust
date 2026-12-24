@@ -1,3 +1,4 @@
+import { getPath } from "@/utils/configData";
 import type { ObjectFieldTemplateProps } from "@rjsf/utils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -24,7 +25,6 @@ import {
   humanizeKey,
   isSubtreeModified,
 } from "../utils";
-import get from "lodash/get";
 import { AddPropertyButton, AdvancedCollapsible } from "../components";
 
 /** Shape of the props that RJSF injects into each property element. */
@@ -132,14 +132,14 @@ export function ObjectFieldTemplate(props: ObjectFieldTemplateProps) {
     // value from props.formData (which represents this object's data)
     const relativePath = path.slice(fieldPath.length);
     let currentValue =
-      relativePath.length > 0 ? get(formData, relativePath) : formData;
+      relativePath.length > 0 ? getPath(formData, relativePath) : formData;
 
     // Strip hidden/excluded fields from the RJSF data before comparing
     // against the baseline (which already has these stripped)
     currentValue = stripExcludedFields(currentValue, path);
 
     let baselineValue =
-      path.length > 0 ? get(baselineFormData, path) : baselineFormData;
+      path.length > 0 ? getPath(baselineFormData, path) : baselineFormData;
     // Also strip hidden/excluded fields from the baseline so that fields
     // managed by custom components (e.g. required_zones with ui:widget=hidden)
     // don't cause false modification detection.

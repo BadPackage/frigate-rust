@@ -14,7 +14,7 @@ import {
   HoverCardTrigger,
 } from "../ui/hover-card";
 import { HoverCardPortal } from "@radix-ui/react-hover-card";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import { MinimapBounds, Tick, Timestamp } from "./segment-metadata";
 import useTapUtils from "@/hooks/use-tap-utils";
 import ReviewCard from "../card/ReviewCard";
@@ -169,8 +169,7 @@ export function EventSegment({
         `[data-segment-start="${startTimestamp - segmentDuration}"] .review-item-ring`,
       );
       if (element instanceof HTMLElement) {
-        scrollIntoView(element, {
-          scrollMode: "if-needed",
+        scrollIntoViewIfNeeded(element, {
           behavior: "smooth",
         });
         element.classList.add(`outline-severity_${severityType}`);

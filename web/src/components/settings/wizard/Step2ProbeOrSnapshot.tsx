@@ -2,7 +2,7 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { useState, useCallback, useEffect } from "react";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import type {
   WizardFormData,
@@ -59,10 +59,13 @@ export default function Step2ProbeOrSnapshot({
       setStatus?: (s: string) => void,
     ): Promise<TestResult> => {
       try {
-        const probeResponse = await axios.get("ffprobe", {
-          params: { paths: uri, detailed: true },
-          timeout: 10000,
-        });
+        const probeResponse = await apiClient.get<FfprobeResponse[]>(
+          "ffprobe",
+          {
+            params: { paths: uri, detailed: true },
+            timeout: 10000,
+          },
+        );
 
         let probeData: FfprobeResponse | null = null;
         if (
@@ -131,11 +134,14 @@ export default function Step2ProbeOrSnapshot({
             setStatus(t("cameraWizard.step2.testing.fetchingSnapshot"));
           }
           try {
-            const snapshotResponse = await axios.get("ffprobe/snapshot", {
-              params: { url: uri },
-              responseType: "blob",
-              timeout: 10000,
-            });
+            const snapshotResponse = await apiClient.get<Blob>(
+              "ffprobe/snapshot",
+              {
+                params: { url: uri },
+                responseType: "blob",
+                timeout: 10000,
+              },
+            );
             const snapshotBlob = snapshotResponse.data;
             snapshotBase64 = await new Promise<string>((resolve) => {
               const reader = new FileReader();
@@ -158,14 +164,14 @@ export default function Step2ProbeOrSnapshot({
 
         return streamTestResult;
       } catch (err) {
-        const axiosError = err as {
+        const apiError = err as {
           response?: { data?: { message?: string; detail?: string } };
           message?: string;
         };
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
-          axiosError.message ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
+          apiError.message ||
           "Connection failed";
         return { success: false, error: errorMessage };
       }
@@ -184,7 +190,7 @@ export default function Step2ProbeOrSnapshot({
     setProbeResult(null);
 
     try {
-      const response = await axios.get("/onvif/probe", {
+      const response = await apiClient.get<OnvifProbeResponse>("/onvif/probe", {
         params: {
           host: wizardData.host,
           port: wizardData.onvifPort ?? 80,
@@ -232,14 +238,14 @@ export default function Step2ProbeOrSnapshot({
         setProbeError(response.data?.message || "Probe failed");
       }
     } catch (error) {
-      const axiosError = error as {
+      const apiError = error as {
         response?: { data?: { message?: string; detail?: string } };
         message?: string;
       };
       const errorMessage =
-        axiosError.response?.data?.message ||
-        axiosError.response?.data?.detail ||
-        axiosError.message ||
+        apiError.response?.data?.message ||
+        apiError.response?.data?.detail ||
+        apiError.message ||
         "Failed to probe camera";
       setProbeError(errorMessage);
       toast.error(t("cameraWizard.step2.probeFailed", { error: errorMessage }));
@@ -419,14 +425,14 @@ export default function Step2ProbeOrSnapshot({
           }
         }
       } catch (error) {
-        const axiosError = error as {
+        const apiError = error as {
           response?: { data?: { message?: string; detail?: string } };
           message?: string;
         };
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
-          axiosError.message ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
+          apiError.message ||
           "Connection failed";
         setTestResult({
           success: false,

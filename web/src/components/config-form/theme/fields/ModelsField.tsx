@@ -5,7 +5,6 @@ import type {
   UiSchema,
 } from "@rjsf/utils";
 import { toFieldPathId } from "@rjsf/utils";
-import { cloneDeep } from "lodash";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -203,7 +202,7 @@ export function ModelsField(props: FieldProps) {
 
   const updateModel = useCallback(
     (index: number, partial: Partial<DetectionModel>) => {
-      const next = cloneDeep(models);
+      const next = structuredClone(models);
       next[index] = { ...next[index], ...partial };
       onChange(next, fieldPathId.path);
     },

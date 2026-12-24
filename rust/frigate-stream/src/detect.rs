@@ -36,6 +36,8 @@ pub fn socket_path(cache_dir: &Path, camera: &str) -> PathBuf {
     cache_dir.join(format!("frames_{camera}.sock"))
 }
 
+const MAX_DECODE_FAILURES: u32 = 3;
+
 struct Slots {
     frames: Vec<MmapMut>,
     times: MmapMut,
@@ -222,6 +224,7 @@ impl Detector {
         let mut scaler = Scaler::new(self.config.width, self.config.height);
         let mut pacer = Pacer::new(self.config.fps);
         let mut need_key = true;
+        let mut failures = 0;
 
         while !*stop.borrow() {
             tracker.poll();
@@ -321,7 +324,7 @@ impl Detector {
 
             let (dec, _, _) = decoder.as_mut().expect("set above");
 
-            if let Err(e) = self.decode(
+            match self.decode(
                 dec,
                 &frame,
                 slots.as_mut().expect("opened above"),
@@ -330,8 +333,22 @@ impl Detector {
                 &mut tracker,
                 stats,
             ) {
-                debug!("{}: {e}", self.camera);
-                need_key = true;
+                Ok(true) => failures = 0,
+                Ok(false) => {}
+                Err(e) => {
+                    debug!("{}: {e}", self.camera);
+                    need_key = true;
+                    failures += 1;
+                    if failures >= MAX_DECODE_FAILURES {
+                        warning!(
+                            "{}: decoding keeps failing ({e}); restarting the decoder",
+                            self.camera
+                        );
+                        decoder = None;
+                        crate::av::forget_shared_devices();
+                        failures = 0;
+                    }
+                }
             }
         }
 
@@ -349,12 +366,14 @@ impl Detector {
         pacer: &mut Pacer,
         tracker: &mut Tracker,
         stats: &CameraStats,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         decoder.send(&frame.data, frame.pts)?;
+        let mut decoded_any = false;
         let clock = frame.track().clock_rate as f64;
 
         while let Some(decoded) = decoder.receive()? {
             stats.detect_online.store(true, Ordering::Relaxed);
+            decoded_any = true;
 
             if !pacer.take(decoded.pts() as f64 / clock) {
                 continue;
@@ -384,7 +403,7 @@ impl Detector {
             slots.next = (slot + 1) % slots.frames.len();
         }
 
-        Ok(())
+        Ok(decoded_any)
     }
 }
 

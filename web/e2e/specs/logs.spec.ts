@@ -277,7 +277,7 @@ test.describe("System and logs navigation @medium", () => {
           });
     });
     await frigateApp.goto("/logs");
-    const search = page.getByRole("searchbox");
+    const search = page.getByRole("searchbox", { name: "Search loaded logs" });
     await expect(page.getByText("Camera online")).toBeVisible();
     await search.fill("LOST");
     await expect(page.getByText("Camera online")).toHaveCount(0);

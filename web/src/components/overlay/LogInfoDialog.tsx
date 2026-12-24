@@ -1,9 +1,9 @@
 import { Button } from "../ui/button";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { toast } from "sonner";
 import { LuCopy } from "react-icons/lu";
 import { LogLine } from "@/types/log";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import {
   Sheet,
   SheetContent,

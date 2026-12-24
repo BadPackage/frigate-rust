@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
-import axios from "axios";
-import isEqual from "lodash/isEqual";
+import { normalizeStreams, previewStreams, saveStreams } from "./restreams";
+import { isEqual } from "@/utils/isEqual";
 import { toast } from "sonner";
 import {
   LuChevronDown,
@@ -58,9 +58,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
-import SaveAllPreviewPopover, {
-  type SaveAllPreviewItem,
-} from "@/components/overlay/detail/SaveAllPreviewPopover";
+import SaveAllPreviewPopover from "@/components/overlay/detail/SaveAllPreviewPopover";
 import { useDocDomain } from "@/hooks/use-doc-domain";
 import { FrigateConfig } from "@/types/frigateConfig";
 import type { SettingsPageProps } from "@/views/settings/SingleSectionPage";
@@ -95,19 +93,7 @@ const EMPTY_PENDING: Record<string, ConfigSectionData> = {};
 
 const STREAM_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
-function normalizeStreams(
-  streams: Record<string, string | string[]> | undefined,
-): Record<string, string[]> {
-  if (!streams) return {};
-  const result: Record<string, string[]> = {};
-  for (const [name, urls] of Object.entries(streams)) {
-    result[name] = Array.isArray(urls) ? urls : [urls];
-  }
-  return result;
-}
-
 export default function RestreamsSettingsView({
-  setUnsavedChanges,
   onSectionStatusChange,
   pendingDataBySection,
   onPendingDataChange,
@@ -146,8 +132,7 @@ export default function RestreamsSettingsView({
     [childPending, serverStreams],
   );
 
-  // Persist edits to the parent store, clearing the entry when an edit returns
-  // the section to its saved state so Save All and the sidebar dot reset cleanly.
+  // Reverting the last edit must also clear the pending Save All entry.
   const commitStreams = useCallback(
     (next: Record<string, string[]>) => {
       if (isEqual(next, serverStreams)) {
@@ -168,10 +153,6 @@ export default function RestreamsSettingsView({
     [liveStreams, serverStreams],
   );
 
-  useEffect(() => {
-    setUnsavedChanges?.(hasChanges);
-  }, [hasChanges, setUnsavedChanges]);
-
   const hasValidationErrors = useMemo(() => {
     const names = Object.keys(liveStreams);
     const seenNames = new Set<string>();
@@ -191,36 +172,13 @@ export default function RestreamsSettingsView({
 
   // Pending changes for this section's Save All preview popover. Diff the
   // pending streams against the saved state and mask credentials for display.
-  const sectionPreviewItems = useMemo<SaveAllPreviewItem[]>(() => {
-    if (!hasChanges) return [];
-    const items: SaveAllPreviewItem[] = [];
+  const sectionPreviewItems = useMemo(
+    () => previewStreams(liveStreams, serverStreams),
+    [liveStreams, serverStreams],
+  );
 
-    for (const [name, urls] of Object.entries(liveStreams)) {
-      if (name in serverStreams && isEqual(urls, serverStreams[name])) continue;
-      const masked = urls.map((url) => maskCredentials(url));
-      items.push({
-        scope: "global",
-        fieldPath: `restream.streams.${name}`,
-        value: masked.length === 1 ? masked[0] : masked,
-      });
-    }
-
-    // Deleted streams (present in saved config, absent from pending)
-    for (const name of Object.keys(serverStreams)) {
-      if (name in liveStreams) continue;
-      items.push({
-        scope: "global",
-        fieldPath: `restream.streams.${name}`,
-        value: "",
-      });
-    }
-
-    return items;
-  }, [hasChanges, liveStreams, serverStreams]);
-
-  // Report status to parent for sidebar red dot
   useEffect(() => {
-    onSectionStatusChange?.("go2rtc_streams", "global", {
+    onSectionStatusChange?.(SECTION_KEY, {
       hasChanges: hasChanges,
       isOverridden: false,
       hasValidationErrors,
@@ -232,35 +190,7 @@ export default function RestreamsSettingsView({
     onSectionSavingChange?.(true);
 
     try {
-      const streamsPayload: Record<string, string[] | string> = {
-        ...liveStreams,
-      };
-      const deletedStreamNames = Object.keys(serverStreams).filter(
-        (name) => !(name in liveStreams),
-      );
-      for (const deleted of deletedStreamNames) {
-        streamsPayload[deleted] = "";
-      }
-
-      await axios.put("config/set", {
-        requires_restart: 0,
-        config_data: { restream: { streams: streamsPayload } },
-      });
-
-      const restreamUpdates: Promise<unknown>[] = [];
-      for (const [streamName, urls] of Object.entries(liveStreams)) {
-        if (urls[0]) {
-          restreamUpdates.push(
-            axios.put(
-              `restream/streams/${streamName}?src=${encodeURIComponent(urls[0])}`,
-            ),
-          );
-        }
-      }
-      for (const deleted of deletedStreamNames) {
-        restreamUpdates.push(axios.delete(`restream/streams/${deleted}`));
-      }
-      await Promise.allSettled(restreamUpdates);
+      await saveStreams(liveStreams, Object.keys(serverStreams));
 
       toast.success(
         t("toast.success", {

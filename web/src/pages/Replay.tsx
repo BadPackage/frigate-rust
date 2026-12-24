@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Trans, useTranslation } from "react-i18next";
 import useSWR from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import AutoUpdatingCameraImage from "@/components/camera/AutoUpdatingCameraImage";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -44,7 +44,7 @@ import WsMessageFeed from "@/components/ws/WsMessageFeed";
 import { LuExternalLink, LuInfo } from "react-icons/lu";
 import { LuSquare } from "react-icons/lu";
 import { MdReplay } from "react-icons/md";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import Logo from "@/components/Logo";
 import { Separator } from "@/components/ui/separator";
 import { useDocDomain } from "@/hooks/use-doc-domain";
@@ -154,7 +154,7 @@ export default function Replay() {
 
   const handleStop = useCallback(() => {
     setIsStopping(true);
-    axios
+    apiClient
       .post("debug_replay/stop")
       .then(() => {
         refreshStatus();
@@ -217,7 +217,7 @@ export default function Replay() {
         <Button
           variant="default"
           onClick={() => {
-            axios
+            apiClient
               .post("debug_replay/stop")
               .catch(() => {})
               .finally(() => navigate("/review"));

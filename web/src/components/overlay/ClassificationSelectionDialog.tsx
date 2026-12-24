@@ -19,13 +19,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import React, { ReactNode, useCallback, useMemo, useState } from "react";
 import TextEntryDialog from "./dialog/TextEntryDialog";
 import { Button } from "../ui/button";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Separator } from "../ui/separator";
 
@@ -62,7 +62,7 @@ export default function ClassificationSelectionDialog({
         return;
       }
 
-      axios
+      apiClient
         .post(`/classification/${modelName}/dataset/categorize`, {
           category,
           training_file: image,

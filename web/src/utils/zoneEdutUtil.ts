@@ -1,5 +1,4 @@
-import get from "lodash/get";
-import setWith from "lodash/setWith";
+import { getPath, setPath } from "@/utils/configData";
 import { CameraConfig } from "@/types/frigateConfig";
 
 // Camera sections whose required_zones lists name zones
@@ -37,7 +36,7 @@ export const zoneReferenceUpdates = (
 
   // Object paths keep a numeric profile name from becoming an array index
   const put = (path: string[], value: unknown) =>
-    setWith(updates, path, value, Object);
+    setPath(updates, path, value, true);
 
   const moveInLists = (
     source: unknown,
@@ -46,7 +45,7 @@ export const zoneReferenceUpdates = (
   ) => {
     for (const section of sections) {
       const path = section.split(".");
-      const zones: string[] | undefined = get(source, [
+      const zones: string[] | undefined = getPath(source, [
         ...path,
         "required_zones",
       ]);

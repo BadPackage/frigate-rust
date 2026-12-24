@@ -115,11 +115,16 @@ impl VideoClock {
     }
 }
 
+const MAX_AUDIO_SILENCE: f64 = 2.0;
+
 pub struct Fmp4 {
     tracks: Vec<TrackState>,
     video_config: Option<Vec<u8>>,
     sequence: u32,
     need_key: bool,
+    plays_audio: bool,
+    silence: f64,
+    last_wall: Option<f64>,
 }
 
 pub enum Push {
@@ -133,8 +138,16 @@ pub enum Push {
 impl Fmp4 {
     /// The muxer, its init segment and the MSE type, for the tracks the
     /// viewer plays. None when it plays none of them.
-    pub fn new(tracks: &Arc<Tracks>, supported: &Supported) -> Option<(Self, Vec<u8>, String)> {
-        let chosen: Vec<&Track> = [tracks.video.as_ref(), tracks.audio.as_ref()]
+    pub fn new(
+        tracks: &Arc<Tracks>,
+        supported: &Supported,
+        with_audio: bool,
+    ) -> Option<(Self, Vec<u8>, String)> {
+        let audio = tracks
+            .audio
+            .as_ref()
+            .filter(|_| with_audio || tracks.video.is_none());
+        let chosen: Vec<&Track> = [tracks.video.as_ref(), audio]
             .into_iter()
             .flatten()
             .filter(|t| supported.plays(t.codec))
@@ -185,10 +198,39 @@ impl Fmp4 {
                 video_config: tracks.video.as_ref().and_then(video_config),
                 sequence: 0,
                 need_key: has_video,
+                plays_audio: tracks
+                    .audio
+                    .as_ref()
+                    .is_some_and(|t| supported.plays(t.codec)),
+                silence: 0.0,
+                last_wall: None,
             },
             init,
             mime,
         ))
+    }
+
+    /// Whether audio started or stopped since the init segment was made.
+    pub fn audio_changed(&mut self, frame: &Frame) -> bool {
+        let has = |kind| self.tracks.iter().any(|t| t.kind == kind);
+        if !has(Kind::Video) {
+            return false;
+        }
+        if frame.kind == Kind::Audio {
+            self.silence = 0.0;
+            // the backlog can still hold audio from before it stopped
+            return self.plays_audio
+                && !has(Kind::Audio)
+                && crate::media::unix_now() - frame.wall < 1.0;
+        }
+        if !has(Kind::Audio) {
+            return false;
+        }
+        // one long gap is a stalled source, not silence
+        if let Some(last) = self.last_wall.replace(frame.wall) {
+            self.silence += (frame.wall - last).clamp(0.0, 0.5);
+        }
+        frame.tracks.audio.is_none() || self.silence > MAX_AUDIO_SILENCE
     }
 
     pub fn push(&mut self, frame: &Frame) -> Push {
@@ -267,6 +309,8 @@ impl Fmp4 {
     }
 
     pub fn lagged(&mut self) {
+        self.silence = 0.0;
+        self.last_wall = None;
         for track in &mut self.tracks {
             track.video_clock = None;
         }
@@ -390,5 +434,66 @@ mod tests {
                 next += i64::from(duration);
             }
         }
+    }
+
+    #[test]
+    fn audio_starting_or_stopping_needs_a_new_init_segment() {
+        let muxer = |has_audio: bool| Fmp4 {
+            tracks: [Kind::Video, Kind::Audio]
+                .into_iter()
+                .filter(|kind| has_audio || *kind == Kind::Video)
+                .map(|kind| TrackState {
+                    id: 1,
+                    kind,
+                    codec: Codec::H264,
+                    timeline: Timeline::new(90_000),
+                    last_time: None,
+                    last_duration: 3600,
+                    samples: 0,
+                    video_clock: None,
+                })
+                .collect(),
+            video_config: None,
+            sequence: 0,
+            need_key: false,
+            plays_audio: true,
+            silence: 0.0,
+            last_wall: None,
+        };
+        let track = |codec| Track {
+            codec,
+            clock_rate: 90_000,
+            channels: 1,
+            video: None,
+            audio: None,
+        };
+        let tracks = Arc::new(Tracks {
+            session: 1,
+            video: Some(track(Codec::H264)),
+            audio: Some(track(Codec::Aac)),
+        });
+        let frame = |kind, wall| Frame {
+            tracks: tracks.clone(),
+            kind,
+            pts: 0,
+            cts: 0,
+            key: true,
+            data: Vec::new().into(),
+            wall,
+        };
+
+        let mut playing = muxer(true);
+        assert!((0..10).all(|i| !playing.audio_changed(&frame(Kind::Video, f64::from(i) * 0.2))));
+        assert!(!playing.audio_changed(&frame(Kind::Audio, 2.0)));
+        assert!(!playing.audio_changed(&frame(Kind::Video, 30.0)));
+        assert!(
+            (1..20).any(|i| playing.audio_changed(&frame(Kind::Video, 30.0 + f64::from(i) * 0.2)))
+        );
+
+        let now = crate::media::unix_now();
+        let mut silent = muxer(false);
+        assert!(!silent.audio_changed(&frame(Kind::Video, now)));
+        assert!(!silent.audio_changed(&frame(Kind::Audio, now - 5.0)));
+        assert!(silent.audio_changed(&frame(Kind::Audio, now)));
     }
 }

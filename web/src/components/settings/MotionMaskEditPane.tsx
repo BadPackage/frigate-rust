@@ -20,7 +20,7 @@ import { MotionMaskFormValuesType, Polygon } from "@/types/canvas";
 import useSWR from "swr";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { flattenPoints, interpolatePoints } from "@/utils/canvasUtil";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import ActivityIndicator from "../indicators/activity-indicator";
 import { Link } from "react-router-dom";
@@ -216,7 +216,7 @@ export default function MotionMaskEditPane({
           : `cameras.${polygon.camera}.motion.mask.${polygon.name}`;
 
         try {
-          await axios.put(`config/set?${deleteQueryPath}`, {
+          await apiClient.put(`config/set?${deleteQueryPath}`, {
             requires_restart: 0,
           });
         } catch {
@@ -232,7 +232,7 @@ export default function MotionMaskEditPane({
         ? undefined
         : `config/cameras/${polygon.camera}/motion`;
 
-      axios
+      apiClient
         .put("config/set", {
           config_data: {
             cameras: {

@@ -14,7 +14,7 @@ import {
 } from "@/types/review";
 import { useTimelineUtils } from "@/hooks/use-timeline-utils";
 import { cn } from "@/lib/utils";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 
 const MIN_BOX_HEIGHT = isMobile ? 20 : 12;
 const DRAG_THRESHOLD = 4;

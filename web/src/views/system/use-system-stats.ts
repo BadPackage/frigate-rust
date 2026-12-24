@@ -8,20 +8,30 @@ const historyLimit = 80;
 
 const historyKeys: Record<string, string> = {
   general:
-    "detectors.inference_speed,detectors.cpu,detectors.mem,gpu_usages,processes.cpu,processes.mem,service.last_updated",
+    "detectors,skipped_fps,dropped_fps,gpu_usages,processes.cpu,processes.mem,service.last_updated",
   cameras:
     "cameras.camera_fps,cameras.detection_fps,cameras.skipped_fps,cameras.ffmpeg_cpu,cameras.capture_cpu,cameras.detect_cpu,cameras.connection_quality,cameras.expected_fps,cameras.reconnects_last_hour,cameras.stalls_last_hour,camera_fps,detection_fps,skipped_fps,service.last_updated",
   enrichments: "embeddings,service.last_updated",
 };
 
-export function useSystemStats(section: string) {
+export const statsRanges = ["live", "day", "week", "month"] as const;
+export type StatsRange = (typeof statsRanges)[number];
+
+export const hasStatsHistory = (section: string) => section in historyKeys;
+
+export function useSystemStats(section: string, range: StatsRange) {
   const { data: snapshot } = useSWR<FrigateStats>("stats", {
     revalidateOnFocus: false,
   });
   const keys = historyKeys[section];
   const { data: history } = useSWR<FrigateStats[]>(
-    keys ? ["stats/history", { keys }] : null,
-    { revalidateOnFocus: false },
+    keys
+      ? ["stats/history", range === "live" ? { keys } : { keys, range }]
+      : null,
+    {
+      revalidateOnFocus: false,
+      refreshInterval: range === "live" ? 0 : 300_000,
+    },
   );
   const latest = useFrigateStats();
   const [live, setLive] = useState<FrigateStats[]>([]);
@@ -37,6 +47,7 @@ export function useSystemStats(section: string) {
   // Show the current sample while the selected section's history loads.
   const statsHistory = useMemo(() => {
     const samples = Array.isArray(history) ? [...history] : [];
+    if (range !== "live" && samples.length) return samples;
     for (const sample of [snapshot, ...live]) {
       if (
         sample &&
@@ -46,6 +57,6 @@ export function useSystemStats(section: string) {
         samples.push(sample);
     }
     return samples.slice(-historyLimit);
-  }, [history, snapshot, live]);
+  }, [history, snapshot, live, range]);
   return { snapshot, statsHistory };
 }

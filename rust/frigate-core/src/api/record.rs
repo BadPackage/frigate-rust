@@ -97,6 +97,38 @@ fn default_all() -> String {
     "all".to_string()
 }
 
+/// The local days with recordings, found by looking up the first recording of
+/// each day.
+fn recorded_days(
+    conn: &rusqlite::Connection,
+    cameras: &[String],
+    tz: &jiff::tz::TimeZone,
+) -> rusqlite::Result<BTreeSet<String>> {
+    let mut stmt = conn
+        .prepare("SELECT MIN(start_time) FROM recordings WHERE camera = ?1 AND start_time >= ?2")?;
+    let mut days = BTreeSet::new();
+    for camera in cameras {
+        let mut from = 0.0;
+        while let Some(start) =
+            stmt.query_row(params![camera, from], |r| r.get::<_, Option<f64>>(0))?
+        {
+            let Ok(time) = jiff::Timestamp::from_second(start as i64) else {
+                break;
+            };
+            let date = time.to_zoned_datetime(tz.clone()).date();
+            days.insert(date.strftime("%Y-%m-%d").to_string());
+            let Some(next) = date.tomorrow().ok().and_then(|d| {
+                tz.to_timestamp(d.to_datetime(jiff::civil::Time::midnight()))
+                    .ok()
+            }) else {
+                break;
+            };
+            from = next.as_second() as f64;
+        }
+    }
+    Ok(days)
+}
+
 async fn recordings_summary_all(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -126,30 +158,9 @@ async fn recordings_summary_all(
     };
     let tz = resolve_timezone(&q.timezone);
 
-    let starts: Vec<f64> = db
-        .query(|conn| {
-            let ph = vec!["?"; cams.len()].join(",");
-            let sql = format!(
-                "SELECT start_time FROM recordings WHERE camera IN ({ph}) ORDER BY start_time ASC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let pv: Vec<&dyn rusqlite::ToSql> =
-                cams.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-            let rows = stmt.query_map(rusqlite::params_from_iter(pv), |r| r.get::<_, f64>(0))?;
-            Ok(rows.filter_map(|r| r.ok()).collect())
-        })
+    let days: BTreeSet<String> = db
+        .query(|conn| recorded_days(conn, &cams, &tz))
         .unwrap_or_default();
-
-    let mut days = BTreeSet::new();
-    for st in starts {
-        if let Ok(jt) = jiff::Timestamp::from_second(st as i64) {
-            days.insert(
-                jt.to_zoned_datetime(tz.clone())
-                    .strftime("%Y-%m-%d")
-                    .to_string(),
-            );
-        }
-    }
 
     let mut out = Map::new();
     for day in days {
@@ -605,4 +616,34 @@ async fn delete_recordings(
         format!("Successfully deleted {total} recording(s).")
     };
     Json(json!({ "success": true, "message": msg })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_days_skip_empty_days_and_use_the_local_date() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE recordings (camera TEXT, start_time REAL)")
+            .unwrap();
+        // 2026-03-28 22:59 and 23:01, 2026-03-29 12:00 and 2026-04-02 00:00 UTC
+        for time in [1774738740.5, 1774738860.0, 1774785600.0, 1775088000.0] {
+            conn.execute("INSERT INTO recordings VALUES ('a', ?1)", [time])
+                .unwrap();
+        }
+        conn.execute("INSERT INTO recordings VALUES ('b', 1.0)", [])
+            .unwrap();
+        let days = |zone: &str| -> Vec<String> {
+            let tz = jiff::tz::TimeZone::get(zone).unwrap();
+            let days = recorded_days(&conn, &["a".to_string()], &tz).unwrap();
+            days.into_iter().collect()
+        };
+        assert_eq!(
+            days("Europe/Berlin"),
+            ["2026-03-28", "2026-03-29", "2026-04-02"]
+        );
+        assert_eq!(days("UTC"), ["2026-03-28", "2026-03-29", "2026-04-02"]);
+        assert_eq!(days("Asia/Tokyo"), ["2026-03-29", "2026-04-02"]);
+    }
 }

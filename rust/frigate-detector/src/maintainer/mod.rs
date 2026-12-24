@@ -224,6 +224,7 @@ fn run_maintainer(
         lpr_engine,
         Arc::clone(&metrics),
         config.shm_dir.clone(),
+        config.clips_dir.clone(),
     );
     let mut trigger_proc = SemanticTriggerProcessor::new(Arc::clone(&db), &config.config_dir);
     let audio_proc = AudioTranscriptionProcessor::new(
@@ -487,7 +488,7 @@ fn handle_event_update(
     face.process_frame(obj_data, frame_name, frame_time, cam_cfg, ipc);
     bird.process_frame(obj_data, frame_name, frame_time, cam_cfg, ipc);
     custom.process_object_frame(obj_data, frame_name, frame_time, cam_cfg, ipc);
-    lpr.process_object_frame(obj_data, frame_name, cam_cfg, ipc);
+    lpr.process_object_frame(obj_data, frame_name, frame_time, cam_cfg, ipc);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -583,7 +584,7 @@ fn handle_detection_video(
         cam_cfg.camera_type == "lpr" && !cam_cfg.objects_track.iter().any(|l| l == "license_plate");
 
     if dedicated_lpr && !motion_boxes.is_empty() {
-        lpr.process_dedicated_frame(frame_name, cam_cfg, ipc);
+        lpr.process_dedicated_frame(frame_name, frame_time, cam_cfg, ipc);
     }
     if custom.has_enabled_models() {
         custom.process_state_frame(camera, frame_name, frame_time, &motion_boxes, cam_cfg, ipc);

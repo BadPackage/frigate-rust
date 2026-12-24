@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/select";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { cn } from "@/lib/utils";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 

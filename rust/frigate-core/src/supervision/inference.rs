@@ -2,7 +2,7 @@
 //! to the detector's stdin. It checks `/dev/shm/frigate_detector_<idx>` for
 //! stalled inference and limits restarts to five in 60 seconds.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use frigate_config::types::ModelEntryConfig;
+use frigate_config::types::{ModelEntryConfig, ObjectFilterConfig};
 use frigate_config::{CameraConfig, FrigateConfig};
 use memmap2::MmapMut;
+use rusqlite::OptionalExtension;
 use serde_json::{Map, Value, json};
 
 use crate::config::CoreConfig;
@@ -56,6 +57,14 @@ pub struct RunnerPlan {
     pub model: ResolvedModel,
 }
 
+fn area_to_pixels(area: f64, width: usize, height: usize) -> i64 {
+    if area > 0.0 && area < 1.0 {
+        ((width * height) as f64 * area).max(1.0) as i64
+    } else {
+        area as i64
+    }
+}
+
 fn default_attributes_map() -> BTreeMap<String, Vec<String>> {
     let mut map = BTreeMap::new();
     map.insert(
@@ -82,6 +91,9 @@ fn default_attributes_map() -> BTreeMap<String, Vec<String>> {
             "usps".to_string(),
         ],
     );
+    for vehicle in ["truck", "garbage_truck", "motorcycle", "bus", "school_bus"] {
+        map.insert(vehicle.to_string(), vec!["license_plate".to_string()]);
+    }
     map
 }
 
@@ -415,7 +427,13 @@ impl InferenceSupervisor {
             cams.get(cam_name)
                 .and_then(|c| c.get("region_grid").cloned())
         });
-        let grid = existing_grid.unwrap_or_else(|| load_region_grid(db, cam_name));
+        let frame = (
+            cam.detect.width.unwrap_or(1280).max(1) as usize,
+            cam.detect.height.unwrap_or(720).max(1) as usize,
+        );
+        let grid = existing_grid.unwrap_or_else(|| {
+            load_region_grid(db, cam_name, frame, min_region_size(&runner.model))
+        });
         let cmd = build_camera_setup_command(
             cam_name,
             cam,
@@ -427,6 +445,21 @@ impl InferenceSupervisor {
             refresh,
         );
         self.track_camera(cam_name, cmd);
+    }
+
+    /// Sends the enrichment settings that changed.
+    pub fn sync_enrichments(&self, full_cfg: &FrigateConfig, core_cfg: &CoreConfig) {
+        let new = build_embeddings_config(full_cfg, core_cfg, &self.runners);
+        let Ok(mut server_config) = self.server_config.lock() else {
+            return;
+        };
+        let updates = enrichment_updates(&server_config["embeddings"], &new);
+        server_config["embeddings"] = new;
+        drop(server_config);
+        for mut update in updates {
+            update["command"] = json!("embeddings_update");
+            self.write_stdin_json(&update);
+        }
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -759,6 +792,21 @@ fn rasterize_polygons_rle(polygons: &[Vec<[f64; 2]>], width: usize, height: usiz
     runs
 }
 
+/// Runs with true outside the polygons, as object filters, autotracking and
+/// the debug view expect. Motion detection takes the opposite.
+fn kept_pixels_rle(polygons: &[Vec<[f64; 2]>], width: usize, height: usize) -> Value {
+    if polygons.is_empty() {
+        return Value::Null;
+    }
+    let mut runs = rasterize_polygons_rle(polygons, width, height);
+    if runs.first() == Some(&0) {
+        runs.remove(0);
+    } else {
+        runs.insert(0, 0);
+    }
+    json!(runs)
+}
+
 /// Load a model labelmap file (`idx label` per line, or one label per line)
 /// merged with explicit config overrides.
 fn load_merged_labelmap(model: &ResolvedModel) -> BTreeMap<String, String> {
@@ -796,33 +844,192 @@ pub fn create_empty_region_grid() -> Value {
     Value::Array(grid)
 }
 
-/// Load persisted `regions.grid` from SQLite for `cam_name`, or return an empty 8x8 grid.
-pub fn load_region_grid(db: Option<&CoreDb>, cam_name: &str) -> Value {
+/// Loads the camera's region grid and adds the objects tracked since it was
+/// last built.
+pub fn load_region_grid(
+    db: Option<&CoreDb>,
+    cam_name: &str,
+    frame: (usize, usize),
+    min_region: i64,
+) -> Value {
     let Some(db) = db else {
         return create_empty_region_grid();
     };
-    let loaded: Option<Value> = db
-        .query(|conn| {
-            let raw: Option<String> = conn
-                .query_row(
-                    "SELECT grid FROM regions WHERE camera = ?1",
-                    rusqlite::params![cam_name],
-                    |r| r.get(0),
-                )
-                .ok();
-            Ok(raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()))
-        })
-        .ok()
-        .flatten();
-    match loaded {
-        Some(Value::Array(cols)) if cols.len() == REGION_GRID_SIZE => Value::Array(cols),
-        _ => create_empty_region_grid(),
+    let result = db.query(|conn| {
+        let saved: Option<(String, f64)> = conn
+            .query_row(
+                "SELECT grid, last_update FROM regions WHERE camera = ?1",
+                rusqlite::params![cam_name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let last_update = saved.as_ref().map_or(0.0, |(_, at)| *at);
+        let mut grid = match saved.and_then(|(raw, _)| serde_json::from_str(&raw).ok()) {
+            Some(Value::Array(cols)) if cols.len() == REGION_GRID_SIZE => Value::Array(cols),
+            _ => create_empty_region_grid(),
+        };
+
+        let boxes: Vec<String> = conn
+            .prepare(
+                "SELECT data FROM timeline WHERE source = 'tracked_object' AND source_id IN (
+                     SELECT id FROM event WHERE camera = ?1 AND start_time > ?2
+                     AND (false_positive IS NULL OR false_positive = 0))
+                 ORDER BY timestamp DESC LIMIT 10000",
+            )?
+            .query_map(rusqlite::params![cam_name, last_update], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if boxes.is_empty() {
+            return Ok(grid);
+        }
+
+        for data in &boxes {
+            let Ok(data) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            let side = |i: usize| data["box"][i].as_f64();
+            if let (Some(x), Some(y), Some(w), Some(h)) = (side(0), side(1), side(2), side(3)) {
+                add_region_size(&mut grid, [x, y, w, h], frame, min_region);
+            }
+        }
+        update_region_stats(&mut grid);
+
+        conn.execute(
+            "INSERT INTO regions (camera, grid, last_update) VALUES (?1, ?2, ?3)
+             ON CONFLICT(camera) DO UPDATE SET grid = excluded.grid,
+             last_update = excluded.last_update",
+            rusqlite::params![cam_name, grid.to_string(), crate::api::state::now_ts()],
+        )?;
+        Ok(grid)
+    });
+    result.unwrap_or_else(|e| {
+        warning!("Can't build the region grid for {cam_name}: {e}");
+        create_empty_region_grid()
+    })
+}
+
+fn add_region_size(grid: &mut Value, bbox: [f64; 4], frame: (usize, usize), min_region: i64) {
+    let (width, height) = (frame.0 as f64, frame.1 as f64);
+    let [x, y, w, h] = bbox;
+    let cell = |center: f64| {
+        ((center * REGION_GRID_SIZE as f64).max(0.0) as usize).min(REGION_GRID_SIZE - 1)
+    };
+    let longest = (w * width).max(h * height);
+    let size = (((longest * 1.35 / 4.0).floor() * 4.0) as i64).max(min_region);
+    if let Some(sizes) = grid[cell(x + w / 2.0)][cell(y + h / 2.0)]["sizes"].as_array_mut() {
+        sizes.push(json!(size as f64 / width));
     }
+}
+
+fn update_region_stats(grid: &mut Value) {
+    for x in 0..REGION_GRID_SIZE {
+        for y in 0..REGION_GRID_SIZE {
+            let cell = &mut grid[x][y];
+            let sizes: Vec<f64> = cell["sizes"]
+                .as_array()
+                .map(|s| s.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            if sizes.is_empty() {
+                continue;
+            }
+            let n = sizes.len() as f64;
+            let mean = sizes.iter().sum::<f64>() / n;
+            let variance = sizes.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / n;
+            cell["x"] = json!(x);
+            cell["y"] = json!(y);
+            cell["mean"] = json!(mean);
+            cell["std_dev"] = json!(variance.sqrt());
+        }
+    }
+}
+
+fn min_region_size(model: &ResolvedModel) -> i64 {
+    match model.width.max(model.height) as i64 {
+        largest if largest < 320 => (largest + 3) / 4 * 4,
+        _ => 320,
+    }
+}
+
+fn lpr_motion_mask(cam: &CameraConfig) -> Value {
+    let width = cam.detect.width.unwrap_or(1280).max(1) as usize;
+    let height = cam.detect.height.unwrap_or(720).max(1) as usize;
+    let polygons: Vec<Vec<[f64; 2]>> = cam
+        .motion
+        .mask
+        .values()
+        .filter(|m| m.enabled)
+        .map(|m| parse_polygon_points(&m.coordinates, width, height))
+        .filter(|p| p.len() >= 3)
+        .collect();
+    if !cam.lpr.enabled || polygons.is_empty() {
+        return Value::Null;
+    }
+    json!(rasterize_polygons_rle(&polygons, width, height))
+}
+
+fn identity_memory(cfg: &FrigateConfig) -> f64 {
+    let fr = &cfg.face_recognition;
+    if !fr.enabled {
+        return 0.0;
+    }
+    fr.extra
+        .get("identity_memory")
+        .and_then(Value::as_f64)
+        .unwrap_or(1800.0)
+        .max(0.0)
 }
 
 /// Build the `ServerConfig.embeddings` JSON object for `frigate-detector`,
 /// matching `rust/frigate-detector/src/maintainer/config.rs:EmbeddingsMaintainerConfig`.
-pub fn build_embeddings_config(cfg: &FrigateConfig, core_cfg: &CoreConfig) -> Value {
+fn enrichment_updates(old: &Value, new: &Value) -> Vec<Value> {
+    let mut updates = Vec::new();
+    for section in ["face_recognition", "lpr", "bird_classification"] {
+        if old[section] != new[section] {
+            updates.push(json!({ "update": section, "config": new[section] }));
+        }
+    }
+
+    let empty = Map::new();
+    let entries = |config: &Value, key: &str| -> Map<String, Value> {
+        config[key].as_object().unwrap_or(&empty).clone()
+    };
+    let (old_models, new_models) = (
+        entries(old, "custom_classification"),
+        entries(new, "custom_classification"),
+    );
+    let names: BTreeSet<&String> = old_models.keys().chain(new_models.keys()).collect();
+    for name in names {
+        if old_models.get(name) != new_models.get(name) {
+            updates.push(json!({
+                "update": "custom_classification",
+                "name": name,
+                "config": new_models.get(name),
+            }));
+        }
+    }
+
+    let (old_cameras, new_cameras) = (entries(old, "cameras"), entries(new, "cameras"));
+    for name in old_cameras.keys().filter(|n| !new_cameras.contains_key(*n)) {
+        updates.push(json!({ "update": "remove_camera", "name": name }));
+    }
+    for (name, camera) in &new_cameras {
+        if old_cameras.get(name) != Some(camera) {
+            updates.push(json!({ "update": "camera", "camera": camera }));
+        }
+    }
+    updates
+}
+
+pub fn build_embeddings_config(
+    cfg: &FrigateConfig,
+    core_cfg: &CoreConfig,
+    plans: &[RunnerPlan],
+) -> Value {
+    let lpr_objects: BTreeSet<&String> = plans
+        .iter()
+        .flat_map(|plan| &plan.model.attributes_map)
+        .filter(|(_, attributes)| attributes.iter().any(|a| a == "license_plate"))
+        .map(|(label, _)| label)
+        .collect();
     let fr = &cfg.face_recognition;
     let lpr = &cfg.lpr;
 
@@ -888,6 +1095,9 @@ pub fn build_embeddings_config(cfg: &FrigateConfig, core_cfg: &CoreConfig) -> Va
                 "objects_track": cam.objects.track,
                 "face_enabled": cam.face_recognition.enabled,
                 "face_min_area": cam.face_recognition.extra.get("min_area").and_then(Value::as_i64).unwrap_or(500),
+                "detect_fps": cam.detect.fps,
+                "stationary_threshold": cam.detect.stationary.threshold.map_or(cam.detect.fps as i64 * 10, |t| t as i64),
+                "motion_mask": lpr_motion_mask(cam),
                 "lpr_enabled": cam.lpr.enabled,
                 "lpr_min_area": cam.lpr.extra.get("min_area").and_then(Value::as_i64).unwrap_or(1000),
                 "lpr_enhancement": cam.lpr.extra.get("enhancement").and_then(Value::as_u64).unwrap_or(0),
@@ -937,7 +1147,7 @@ pub fn build_embeddings_config(cfg: &FrigateConfig, core_cfg: &CoreConfig) -> Va
             "reindex": cfg.semantic_search.reindex,
             "model": cfg.semantic_search.model.clone().unwrap_or_else(|| "jinav1".to_string()),
             "model_size": cfg.semantic_search.model_size.clone().unwrap_or_else(|| "small".to_string()),
-            "device": "AUTO",
+            "device": cfg.semantic_search.device.as_deref().unwrap_or("AUTO"),
         },
         "face_recognition": {
             "enabled": fr.enabled,
@@ -948,8 +1158,9 @@ pub fn build_embeddings_config(cfg: &FrigateConfig, core_cfg: &CoreConfig) -> Va
             "unknown_score": fr.extra.get("unknown_score").and_then(Value::as_f64).unwrap_or(0.8),
             "min_area": fr.extra.get("min_area").and_then(Value::as_i64).unwrap_or(500),
             "blur_confidence_filter": fr.extra.get("blur_confidence_filter").and_then(Value::as_bool).unwrap_or(true),
-            "save_attempts": fr.extra.get("save_attempts").and_then(Value::as_u64).unwrap_or(100),
+            "save_attempts": fr.extra.get("save_attempts").and_then(Value::as_u64).unwrap_or(200),
             "min_faces": fr.extra.get("min_faces").and_then(Value::as_u64).unwrap_or(1),
+            "identity_memory": identity_memory(cfg),
         },
         "lpr": {
             "enabled": lpr.enabled,
@@ -961,6 +1172,7 @@ pub fn build_embeddings_config(cfg: &FrigateConfig, core_cfg: &CoreConfig) -> Va
             "min_plate_length": lpr.extra.get("min_plate_length").and_then(Value::as_u64).unwrap_or(4),
             "format": lpr.extra.get("format").and_then(Value::as_str),
             "match_distance": lpr.extra.get("match_distance").and_then(Value::as_u64).unwrap_or(1),
+            "objects": lpr_objects,
             "known_plates": known_plates,
             "replace_rules": replace_rules,
             "enhancement": lpr.extra.get("enhancement").and_then(Value::as_u64).unwrap_or(0),
@@ -1059,7 +1271,7 @@ pub fn build_camera_setup_command(
         motion_frame_width,
         motion_frame_height,
     );
-    let full_motion_mask_rle = rasterize_polygons_rle(&motion_polys_full, width, height);
+    let full_motion_mask_rle = kept_pixels_rle(&motion_polys_full, width, height);
 
     let global_obj_polys: Vec<Vec<[f64; 2]>> = cam
         .objects
@@ -1072,7 +1284,18 @@ pub fn build_camera_setup_command(
 
     let mut filters_json = Map::new();
     let mut object_thresholds = Map::new();
-    for (label, f) in &cam.objects.filters {
+    let attributes: BTreeSet<&String> = model.attributes_map.values().flatten().collect();
+    let filter_labels: BTreeSet<&String> = cam
+        .objects
+        .filters
+        .keys()
+        .chain(&cam.objects.track)
+        .chain(attributes.iter().copied())
+        .collect();
+    let default_filter = ObjectFilterConfig::default();
+    for label in filter_labels {
+        let f = cam.objects.filters.get(label).unwrap_or(&default_filter);
+        let default_min_score = if attributes.contains(label) { 0.7 } else { 0.5 };
         let mut polys = global_obj_polys.clone();
         for m in f.mask.values().filter(|m| m.enabled) {
             let p = parse_polygon_points(&m.coordinates, width, height);
@@ -1080,11 +1303,7 @@ pub fn build_camera_setup_command(
                 polys.push(p);
             }
         }
-        let mask_val = if polys.is_empty() {
-            Value::Null
-        } else {
-            json!(rasterize_polygons_rle(&polys, width, height))
-        };
+        let mask_val = kept_pixels_rle(&polys, width, height);
         let min_ratio = f
             .extra
             .get("min_ratio")
@@ -1098,9 +1317,9 @@ pub fn build_camera_setup_command(
         filters_json.insert(
             label.clone(),
             json!({
-                "min_area": f.min_area.unwrap_or(0.0) as i64,
-                "max_area": f.max_area.unwrap_or(24_000_000.0) as i64,
-                "min_score": f.min_score.unwrap_or(0.5),
+                "min_area": area_to_pixels(f.min_area.unwrap_or(0.0), width, height),
+                "max_area": area_to_pixels(f.max_area.unwrap_or(24_000_000.0), width, height),
+                "min_score": f.min_score.unwrap_or(default_min_score),
                 "min_ratio": min_ratio,
                 "max_ratio": max_ratio,
                 "mask": mask_val,
@@ -1142,7 +1361,18 @@ pub fn build_camera_setup_command(
             .into_iter()
             .map(|p| [p[0].round() as i64, p[1].round() as i64])
             .collect();
-        let z_filters = z.extra.get("filters").cloned().unwrap_or_else(|| json!({}));
+        let mut z_filters = z.extra.get("filters").cloned().unwrap_or_else(|| json!({}));
+        for filter in z_filters
+            .as_object_mut()
+            .into_iter()
+            .flat_map(Map::values_mut)
+        {
+            for key in ["min_area", "max_area"] {
+                if let Some(area) = filter.get(key).and_then(Value::as_f64) {
+                    filter[key] = json!(area_to_pixels(area, width, height));
+                }
+            }
+        }
         let z_distances = z
             .extra
             .get("distances")
@@ -1255,9 +1485,9 @@ pub fn build_camera_setup_command(
         "max_disappeared": max_disappeared,
         "stationary_interval": stationary_interval,
         "stationary_threshold": stationary_threshold,
-        "max_frames_default": Value::Null,
-        "max_frames_objects": {},
-        "stationary_classifier": true,
+        "max_frames_default": cam.detect.stationary.max_frames.default,
+        "max_frames_objects": cam.detect.stationary.max_frames.objects,
+        "stationary_classifier": cam.detect.stationary.classifier,
         "track": cam.objects.track,
         "filters": Value::Object(filters_json),
         "attributes_map": attributes_map,
@@ -1337,6 +1567,11 @@ pub fn build_camera_setup_command(
             cam.face_recognition.extra.get("min_area").and_then(Value::as_i64).unwrap_or(500) * 6
         } else {
             0
+        },
+        "identity_memory": if cam.face_recognition.enabled {
+            identity_memory(full_cfg)
+        } else {
+            0.0
         },
         "lpr_min_obj_area": if cam.lpr.enabled && !cam.objects.track.iter().any(|l| l == "license_plate") {
             cam.lpr.extra.get("min_area").and_then(Value::as_i64).unwrap_or(1000) * 20
@@ -1422,7 +1657,7 @@ pub fn build_detector_server_config(
         "cache_dir": cache_dir,
         "camera_stats_path": "/dev/shm/frigate_detector_cameras.json",
         "enrichment_socket": enrichment_socket,
-        "embeddings": build_embeddings_config(cfg, core_cfg),
+        "embeddings": build_embeddings_config(cfg, core_cfg, &plans),
         "tensorrt_fp16": tensorrt_fp16,
         "migraphx_library": migraphx_library,
         "state_ipc": {
@@ -1478,6 +1713,32 @@ mod tests {
     }
 
     #[test]
+    fn only_changed_enrichments_are_sent() {
+        let old = json!({
+            "face_recognition": {"enabled": true, "unknown_score": 0.8},
+            "lpr": {"enabled": false},
+            "custom_classification": {"Door": {"name": "Door", "threshold": 0.8}, "Old": {"name": "Old"}},
+            "cameras": {"room": {"name": "room", "face_enabled": true}},
+        });
+        assert!(enrichment_updates(&old, &old).is_empty());
+
+        let mut new = old.clone();
+        new["face_recognition"]["unknown_score"] = json!(0.7);
+        new["custom_classification"]["Door"]["threshold"] = json!(0.9);
+        new["custom_classification"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Old");
+        new["cameras"]["room"]["face_enabled"] = json!(false);
+        let updates = enrichment_updates(&old, &new);
+        assert_eq!(updates.len(), 4);
+        for mut update in updates {
+            update["command"] = json!("embeddings_update");
+            serde_json::from_value::<frigate_detector::host::Command>(update).unwrap();
+        }
+    }
+
+    #[test]
     fn server_config_includes_embeddings_and_camera_setup_has_region_grid() {
         let yaml = r#"
 cameras:
@@ -1487,9 +1748,22 @@ cameras:
       width: 1280
       height: 720
       fps: 5
+    objects:
+      track: [person, car]
+      mask:
+        all:
+          coordinates: "0,0,0.5,0,0.5,1,0,1"
+      filters:
+        car:
+          min_area: 0.01
+          max_area: 0.5
     zones:
       yard:
         coordinates: "0.1,0.1,0.9,0.1,0.9,0.9,0.1,0.9"
+        filters:
+          car:
+            min_area: 500
+            max_area: 0.5
 "#;
         let cfg = FrigateConfig::parse_yaml(yaml).unwrap();
         let core = crate::supervision::core_config_from_frigate(&cfg, Path::new("/config"));
@@ -1497,7 +1771,17 @@ cameras:
             build_detector_server_config(&cfg, &core, "/dev/shm", "/config/model_cache");
         assert_eq!(plans.len(), 1);
         assert_eq!(server_cfg["runners"][0]["path"], json!("/yolox_nano.onnx"));
-        assert!(server_cfg["embeddings"].is_object());
+        assert_eq!(
+            server_cfg["embeddings"]["lpr"]["objects"],
+            json!([
+                "bus",
+                "car",
+                "garbage_truck",
+                "motorcycle",
+                "school_bus",
+                "truck"
+            ])
+        );
         assert_eq!(
             server_cfg["embeddings"]["cameras"]["front"]["detect_width"],
             json!(1280)
@@ -1517,9 +1801,75 @@ cameras:
         assert_eq!(cmd["name"], json!("front"));
         assert_eq!(cmd["region_grid"].as_array().unwrap().len(), 8);
         assert_eq!(cmd["config"]["width"], json!(1280));
-        assert!(cmd["state"]["zones"]["yard"].is_object());
+        let zone = &cmd["state"]["zones"]["yard"];
+        assert_eq!(zone["filters"]["car"]["min_area"], json!(500));
+        assert_eq!(zone["filters"]["car"]["max_area"], json!(460_800));
+        let filters = &cmd["config"]["filters"];
+        assert_eq!(filters["car"]["min_area"], json!(9216));
+        assert_eq!(filters["car"]["max_area"], json!(460_800));
+        assert!(cmd["state"]["motion_mask"].is_null());
+        let filter: frigate_detector::track::regions::Filter =
+            serde_json::from_value(filters["person"].clone()).unwrap();
+        let person = frigate_detector::track::regions::ObjectFilter {
+            mask: filter.mask.as_ref().map(|m| m.decode(1280 * 720)),
+            filter,
+        };
+        let person_filters = HashMap::from([("person".to_string(), person)]);
+        let filtered = |x: i64| {
+            let person = frigate_detector::track::regions::Detection {
+                label: "person".to_string(),
+                score: 0.9,
+                bbox: [x, 100, x + 100, 300],
+                area: 20_000,
+                ratio: 0.5,
+                region: [0, 0, 1280, 720],
+            };
+            frigate_detector::track::regions::is_filtered(
+                &person,
+                &["person".to_string()],
+                &person_filters,
+                1280,
+                720,
+            )
+        };
+        assert!(filtered(200), "inside the mask");
+        assert!(!filtered(1000), "outside the mask");
+        assert_eq!(filters["person"]["min_score"], json!(0.5));
+        assert_eq!(filters["license_plate"]["min_score"], json!(0.7));
 
         frigate_detector::config::ServerConfig::from_json(&server_cfg.to_string()).unwrap();
         serde_json::from_value::<frigate_detector::host::Command>(cmd).unwrap();
+    }
+
+    #[test]
+    fn region_grid_learns_from_tracked_objects_once() {
+        let db = CoreDb::open_in_memory().unwrap();
+        db.query(|conn| {
+            for (id, false_positive) in [("a", 0), ("b", 1)] {
+                conn.execute(
+                    "INSERT INTO event (id, label, camera, start_time, end_time, top_score,
+                     score, false_positive, zones, thumbnail, has_clip, has_snapshot, data)
+                     VALUES (?1, 'car', 'front', 100.0, 110.0, 0.9, 0.9, ?2, '[]', '', 1, 1, '{}')",
+                    rusqlite::params![id, false_positive],
+                )?;
+                conn.execute(
+                    "INSERT INTO timeline (timestamp, camera, source, source_id, class_type, data)
+                     VALUES (100.0, 'front', 'tracked_object', ?1, 'visible',
+                     '{\"box\": [0.5, 0.5, 0.4, 0.2]}')",
+                    [id],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let grid = load_region_grid(Some(&db), "front", (1000, 500), 320);
+        assert_eq!(grid[5][4]["sizes"], json!([0.54]));
+        assert_eq!(grid[5][4]["mean"], json!(0.54));
+        assert_eq!(grid[5][4]["std_dev"], json!(0.0));
+        assert_eq!(grid[0][0]["sizes"], json!([]));
+
+        let again = load_region_grid(Some(&db), "front", (1000, 500), 320);
+        assert_eq!(again, grid);
     }
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import useSWR from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Button } from "@/components/ui/button";
 import Heading from "@/components/ui/heading";
 import { Badge } from "@/components/ui/badge";
@@ -43,7 +43,7 @@ import { useTriggers } from "@/api/ws";
 import { useCameraFriendlyName } from "@/hooks/use-camera-friendly-name";
 import { ConfigFieldMessage } from "@/components/config-form/ConfigFieldMessage";
 import { useDocDomain } from "@/hooks/use-doc-domain";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 
 type ConfigSetBody = {
   requires_restart: number;
@@ -78,13 +78,9 @@ type TriggerEmbeddingBody = {
 
 type TriggerViewProps = {
   selectedCamera: string;
-  setUnsavedChanges: React.Dispatch<React.SetStateAction<boolean>>;
 };
 
-export default function TriggerView({
-  selectedCamera,
-  setUnsavedChanges,
-}: TriggerViewProps) {
+export default function TriggerView({ selectedCamera }: TriggerViewProps) {
   const { t } = useTranslation("views/settings");
   const { data: config, mutate: updateConfig } =
     useSWR<FrigateConfig>("config");
@@ -172,9 +168,12 @@ export default function TriggerView({
       const embeddingUrl = isEdit
         ? `/trigger/embedding/${selectedCamera}/${name}`
         : `/trigger/embedding?camera_name=${selectedCamera}&name=${name}`;
-      const embeddingMethod = isEdit ? axios.put : axios.post;
+      const embeddingMethod = isEdit ? apiClient.put : apiClient.post;
 
-      embeddingMethod(embeddingUrl, embeddingBody)
+      embeddingMethod<{ success: boolean; message: string }>(
+        embeddingUrl,
+        embeddingBody,
+      )
         .then((embeddingResponse) => {
           if (embeddingResponse.data.success) {
             const configBody: ConfigSetBody = {
@@ -200,7 +199,7 @@ export default function TriggerView({
               update_topic: `config/cameras/${selectedCamera}/semantic_search`,
             };
 
-            return axios
+            return apiClient
               .put("config/set", configBody)
               .then(async (configResponse) => {
                 if (configResponse.status === 200) {
@@ -219,7 +218,6 @@ export default function TriggerView({
                     ),
                     { position: "top-center" },
                   );
-                  setUnsavedChanges(false);
                 } else {
                   throw new Error(configResponse.statusText);
                 }
@@ -244,7 +242,7 @@ export default function TriggerView({
           setSelectedTrigger(null);
         });
     },
-    [t, updateConfig, selectedCamera, setUnsavedChanges],
+    [t, updateConfig, selectedCamera],
   );
 
   const onCreate = useCallback(
@@ -257,7 +255,6 @@ export default function TriggerView({
       actions: TriggerAction[],
       friendly_name: string,
     ) => {
-      setUnsavedChanges(true);
       saveToConfig(
         {
           enabled,
@@ -271,17 +268,16 @@ export default function TriggerView({
         false,
       );
     },
-    [saveToConfig, setUnsavedChanges],
+    [saveToConfig],
   );
 
   const onEdit = useCallback(
     (trigger: Trigger) => {
-      setUnsavedChanges(true);
       setIsLoading(true);
       if (selectedTrigger?.name && selectedTrigger.name !== trigger.name) {
         // Handle rename: delete old trigger, update config, then save new trigger
-        axios
-          .delete(
+        apiClient
+          .delete<{ success: boolean; message: string }>(
             `/trigger/embedding/${selectedCamera}/${selectedTrigger.name}`,
           )
           .then((embeddingResponse) => {
@@ -303,7 +299,7 @@ export default function TriggerView({
               },
               update_topic: `config/cameras/${selectedCamera}/semantic_search`,
             };
-            return axios.put("config/set", deleteConfigBody);
+            return apiClient.put("config/set", deleteConfigBody);
           })
           .then((configResponse) => {
             if (configResponse.status !== 200) {
@@ -326,15 +322,16 @@ export default function TriggerView({
         saveToConfig(trigger, true);
       }
     },
-    [t, saveToConfig, selectedCamera, selectedTrigger, setUnsavedChanges],
+    [t, saveToConfig, selectedCamera, selectedTrigger],
   );
 
   const onDelete = useCallback(
     (name: string) => {
-      setUnsavedChanges(true);
       setIsLoading(true);
-      axios
-        .delete(`/trigger/embedding/${selectedCamera}/${name}`)
+      apiClient
+        .delete<{ success: boolean; message: string }>(
+          `/trigger/embedding/${selectedCamera}/${name}`,
+        )
         .then((embeddingResponse) => {
           if (embeddingResponse.data.success) {
             const configBody: ConfigSetBody = {
@@ -353,7 +350,7 @@ export default function TriggerView({
               update_topic: `config/cameras/${selectedCamera}/semantic_search`,
             };
 
-            return axios
+            return apiClient
               .put("config/set", configBody)
               .then(async (configResponse) => {
                 if (configResponse.status === 200) {
@@ -375,7 +372,6 @@ export default function TriggerView({
                       position: "top-center",
                     },
                   );
-                  setUnsavedChanges(false);
                 } else {
                   throw new Error(configResponse.statusText);
                 }
@@ -399,7 +395,7 @@ export default function TriggerView({
           setIsLoading(false);
         });
     },
-    [t, updateConfig, selectedCamera, setUnsavedChanges, config],
+    [t, updateConfig, selectedCamera, config],
   );
 
   useEffect(() => {
@@ -407,29 +403,32 @@ export default function TriggerView({
       setSelectedTrigger(null);
       setShowCreate(false);
       setShowDelete(false);
-      setUnsavedChanges(false);
       setTriggeredTrigger([]);
     }
-  }, [selectedCamera, setUnsavedChanges]);
+  }, [selectedCamera]);
 
   // for adding a trigger with event id via explore context menu
 
-  useSearchEffect("event_id", (eventId: string) => {
-    if (!config || isLoading || !isSemanticSearchEnabled) {
-      return false;
-    }
-    setShowCreate(true);
-    setSelectedTrigger({
-      enabled: true,
-      name: eventId,
-      friendly_name: "",
-      type: "thumbnail",
-      data: eventId,
-      threshold: 0.5,
-      actions: [],
-    });
-    return true;
-  });
+  useSearchEffect(
+    "event_id",
+    (eventId: string) => {
+      if (!config || isLoading || !isSemanticSearchEnabled) {
+        return false;
+      }
+      setShowCreate(true);
+      setSelectedTrigger({
+        enabled: true,
+        name: eventId,
+        friendly_name: "",
+        type: "thumbnail",
+        data: eventId,
+        threshold: 0.5,
+        actions: [],
+      });
+      return true;
+    },
+    true,
+  );
 
   if (!config || !selectedCamera) {
     return (
@@ -837,7 +836,6 @@ export default function TriggerView({
         onClose={() => {
           setShowCreate(false);
           setSelectedTrigger(null);
-          setUnsavedChanges(false);
         }}
         selectedCamera={selectedCamera}
         trigger={null}
@@ -855,7 +853,6 @@ export default function TriggerView({
         onCancel={() => {
           setShowCreate(false);
           setSelectedTrigger(null);
-          setUnsavedChanges(false);
         }}
       />
       <DeleteTriggerDialog
@@ -872,7 +869,6 @@ export default function TriggerView({
         onCancel={() => {
           setShowDelete(false);
           setSelectedTrigger(null);
-          setUnsavedChanges(false);
         }}
         onDelete={() => onDelete(selectedTrigger?.name ?? "")}
       />

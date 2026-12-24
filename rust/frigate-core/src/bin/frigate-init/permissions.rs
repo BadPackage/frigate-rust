@@ -24,6 +24,22 @@ fn setting(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.into())
 }
 
+// In Podman's default rootless namespace only UID 0 maps to the
+// invoking user. A privilege drop switches to a subordinate host UID
+// and setgroups discards the device groups passed with keep-groups.
+fn mapped_podman_user(container: &str, marker: bool, uid_map: &str) -> bool {
+    // Podman --rootfs can omit the container environment variable.
+    (container == "podman" || (container.is_empty() && marker))
+        && uid_map.lines().any(|line| {
+            let mut fields = line.split_whitespace();
+            matches!(
+                (fields.next(), fields.next(), fields.next(), fields.next()),
+                (Some("0"), Some(host), Some("1"), None)
+                    if host.parse::<u32>().is_ok_and(|uid| uid != 0 && uid != u32::MAX)
+            )
+        })
+}
+
 pub struct Identity {
     root: bool,
     all_root: bool,
@@ -36,7 +52,25 @@ pub struct Identity {
 impl Identity {
     pub fn load() -> Result<Self> {
         let root = unsafe { libc::geteuid() == 0 };
-        let all_root = root && setting("FRIGATE_RUN_AS_ROOT", "") == "true";
+        let mapped = root
+            && [
+                "FRIGATE_RUN_AS_ROOT",
+                "FRIGATE_ROOT_SERVICES",
+                "PUID",
+                "PGID",
+                "EXTRA_GROUPS",
+            ]
+            .iter()
+            .all(|name| setting(name, "").is_empty())
+            && mapped_podman_user(
+                &setting("container", ""),
+                Path::new("/run/.containerenv").is_file(),
+                &fs::read_to_string("/proc/self/uid_map").unwrap_or_default(),
+            );
+        if mapped {
+            info!("Rootless Podman: keeping the mapped host user and inherited device groups");
+        }
+        let all_root = mapped || (root && setting("FRIGATE_RUN_AS_ROOT", "") == "true");
         let mut identity = Self {
             root,
             all_root,
@@ -105,6 +139,12 @@ impl Identity {
     }
 
     pub fn configure(&self, cmd: &mut Command, name: &str) {
+        // The core also checks this setting when creating recordings and
+        // database files. Keep those under the same mapped host identity.
+        if self.all_root {
+            cmd.env("FRIGATE_RUN_AS_ROOT", "true");
+            return;
+        }
         if self.privileged(name) {
             return;
         }
@@ -336,6 +376,25 @@ pub fn cli(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_default_rootless_podman_keeps_the_mapped_user() {
+        let rootless = "         0       1000          1\n         1     524288      65536";
+        assert!(mapped_podman_user("podman", false, rootless));
+        assert!(mapped_podman_user("", true, rootless));
+        assert!(!mapped_podman_user("", false, rootless));
+        assert!(!mapped_podman_user("docker", true, rootless));
+        for map in [
+            "",
+            "0 0 4294967295",
+            "0 0 1",
+            "0 524288 65536",
+            "0 524288 1000\n1000 1000 1",
+            "0 invalid 1",
+        ] {
+            assert!(!mapped_podman_user("podman", true, map));
+        }
+    }
+
     #[test]
     fn reject_root_and_unmapped_ids() {
         for value in ["0", "-1", "4294967295", "abc", ""] {

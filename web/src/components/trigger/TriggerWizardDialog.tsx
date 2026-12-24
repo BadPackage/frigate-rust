@@ -18,7 +18,7 @@ import Step3ThresholdAndActions, {
   Step3FormData,
 } from "@/components/trigger/wizard/Step3ThresholdAndActions";
 import { cn } from "@/lib/utils";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { Trigger, TriggerAction, TriggerType } from "@/types/trigger";
 
 const TRIGGER_STEPS = [

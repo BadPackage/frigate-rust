@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::embeddings::{SemanticSearchConfig, TriggerConfig};
+use crate::track::Mask;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EmbeddingsMaintainerConfig {
@@ -109,6 +110,8 @@ pub struct FaceConfig {
     pub save_attempts: usize,
     #[serde(default = "default_min_faces")]
     pub min_faces: usize,
+    #[serde(default)]
+    pub identity_memory: f64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -131,6 +134,9 @@ pub struct LprConfig {
     pub format: Option<String>,
     #[serde(default)]
     pub match_distance: usize,
+    /// Labels that can carry a plate.
+    #[serde(default)]
+    pub objects: Vec<String>,
     #[serde(default)]
     pub known_plates: HashMap<String, Vec<String>>,
     #[serde(default)]
@@ -158,7 +164,7 @@ pub struct BirdConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CustomModelConfig {
     pub name: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_0_8")]
     pub threshold: f64,
@@ -224,6 +230,13 @@ pub struct CameraMaintainerConfig {
     pub face_enabled: bool,
     #[serde(default = "default_500")]
     pub face_min_area: i64,
+    #[serde(default)]
+    pub detect_fps: f64,
+    #[serde(default)]
+    pub stationary_threshold: i64,
+    /// Pixels to black out before looking for plates.
+    #[serde(default)]
+    pub motion_mask: Option<Mask>,
     #[serde(default)]
     pub lpr_enabled: bool,
     #[serde(default = "default_1000")]

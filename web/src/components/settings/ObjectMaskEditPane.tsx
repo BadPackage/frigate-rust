@@ -29,7 +29,7 @@ import { ObjectMaskFormValuesType, Polygon } from "@/types/canvas";
 import PolygonEditControls from "./PolygonEditControls";
 import { FaCheckCircle } from "react-icons/fa";
 import { flattenPoints, interpolatePoints } from "@/utils/canvasUtil";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import ActivityIndicator from "../indicators/activity-indicator";
 import { useTranslation } from "react-i18next";
@@ -207,7 +207,7 @@ export default function ObjectMaskEditPane({
               : `cameras.${polygon.camera}.objects.filters.${polygon.objects[0]}.mask.${polygon.name}`;
           }
 
-          await axios.put(`config/set?${oldPath}`, {
+          await apiClient.put(`config/set?${oldPath}`, {
             requires_restart: 0,
           });
         } catch {
@@ -245,7 +245,7 @@ export default function ObjectMaskEditPane({
         update_topic: updateTopic,
       };
 
-      axios
+      apiClient
         .put("config/set", configBody)
         .then((res) => {
           if (res.status === 200) {

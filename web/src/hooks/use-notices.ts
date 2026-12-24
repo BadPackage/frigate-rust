@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import useSWR from "swr";
 import { useWs } from "@/api/ws";
 import type { Notice } from "@/types/notice";
@@ -60,15 +60,15 @@ export function useNotices(showHidden: boolean) {
   );
 
   const acknowledge = useCallback(
-    (id: string) => act(axios.post("notices/acknowledge", { id })),
+    (id: string) => act(apiClient.post("notices/acknowledge", { id })),
     [act],
   );
   const mute = useCallback(
-    (id: string) => act(axios.post("notices/mute", { id })),
+    (id: string) => act(apiClient.post("notices/mute", { id })),
     [act],
   );
   const unhide = useCallback(
-    (id: string) => act(axios.post("notices/unhide", { id })),
+    (id: string) => act(apiClient.post("notices/unhide", { id })),
     [act],
   );
 

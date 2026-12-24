@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import type { DetectionHardware } from "@/types/hardware";
 import { recommendedDetectorCount } from "@/utils/detectionHardware";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -80,7 +80,7 @@ export default function SetupDetector({
   const handleSave = useCallback(async () => {
     setSaving(true);
     try {
-      await axios.put("config/set", {
+      await apiClient.put("config/set", {
         config_data: {
           models: [{ devices: buildDevices(selected) }],
           detect: { enabled: true },

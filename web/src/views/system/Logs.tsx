@@ -9,8 +9,8 @@ import {
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { LuArrowDown, LuCopy, LuDownload, LuSearch } from "react-icons/lu";
-import axios from "axios";
-import copy from "copy-to-clipboard";
+import apiClient from "@/api/client";
+import { copy } from "@/utils/browserUtil";
 import { toast } from "sonner";
 import { VList, type VListHandle } from "virtua";
 import { Button } from "@/components/ui/button";
@@ -148,7 +148,7 @@ function LogViewer({
       setLoadingOlder(false);
       setStatus("loading");
       try {
-        const { data } = await axios.get<LogData>(path, {
+        const { data } = await apiClient.get<LogData>(path, {
           params: { start: -100 },
           signal,
         });
@@ -228,7 +228,7 @@ function LogViewer({
       setLoadingOlder(true);
       const start = all ? 0 : Math.max(0, older - 200);
       try {
-        const { data } = await axios.get<LogData>(path, {
+        const { data } = await apiClient.get<LogData>(path, {
           params: { start, end: older },
           signal: controller.signal,
         });
@@ -277,7 +277,7 @@ function LogViewer({
 
   async function handleDownloadLogs() {
     try {
-      const { data } = await axios.get<string>(path + "?download=true");
+      const { data } = await apiClient.get<string>(path + "?download=true");
       const element = document.createElement("a");
       element.href = URL.createObjectURL(
         new Blob([data], { type: "text/plain" }),

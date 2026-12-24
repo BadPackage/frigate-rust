@@ -35,10 +35,10 @@ import {
 } from "@/types/live";
 import { ASPECT_WIDE_LAYOUT } from "@/types/record";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isEqual } from "lodash";
+import { isEqual } from "@/utils/isEqual";
 import useSWR from "swr";
 import { useIsAdmin } from "@/hooks/use-is-admin";
-import { isDesktop, isMobile, isMobileOnly } from "react-device-detect";
+import { isDesktop, isMobile, isMobileOnly } from "@/utils/device";
 import BirdseyeLivePlayer from "@/components/player/BirdseyeLivePlayer";
 import LivePlayer from "@/components/player/LivePlayer";
 import { IoClose } from "react-icons/io5";

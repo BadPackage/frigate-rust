@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import type { TFunction } from "i18next";
 import useSWR from "swr";
 import { useDateLocale } from "@/hooks/use-date-locale";
@@ -58,7 +58,7 @@ export function useHealthProblems(
 
   const muteCheck = useCallback(
     async (id: string) => {
-      await axios.post("notices/mute", { id });
+      await apiClient.post("notices/mute", { id });
       mutateMutedChecks();
     },
     [mutateMutedChecks],
@@ -66,14 +66,14 @@ export function useHealthProblems(
 
   const unmuteCheck = useCallback(
     async (id: string) => {
-      await axios.post("notices/unhide", { id });
+      await apiClient.post("notices/unhide", { id });
       mutateMutedChecks();
     },
     [mutateMutedChecks],
   );
 
   const unhideAll = useCallback(async () => {
-    await axios.delete("notices/hidden");
+    await apiClient.delete("notices/hidden");
     mutateHidden();
     mutateMutedChecks();
   }, [mutateHidden, mutateMutedChecks]);

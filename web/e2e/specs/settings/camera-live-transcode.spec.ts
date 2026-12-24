@@ -6,6 +6,7 @@
  * appear in the list as soon as the switch flips.
  */
 
+import { systemTab } from "../../helpers/system-tabs";
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -122,6 +123,22 @@ async function dragRow(page: Page, from: number, to: number) {
 test.describe("live stream order and transcoded streams @medium", () => {
   test.skip(({ frigateApp }) => frigateApp.isMobile, "desktop drag");
 
+  test("arrow keys reorder streams and keep the moved handle focused", async ({
+    frigateApp,
+  }) => {
+    const { page } = frigateApp;
+    await installRoutes(page);
+    await frigateApp.goto(SETTINGS_URL);
+    await expect.poll(() => streamNames(page)).toEqual(["Sub", "Main"]);
+    const handles = page.getByRole("button", { name: "Drag to reorder" });
+    await handles.first().press("ArrowDown");
+    await expect.poll(() => streamNames(page)).toEqual(["Main", "Sub"]);
+    await expect(handles.last()).toBeFocused();
+    await handles.last().press("ArrowUp");
+    await expect.poll(() => streamNames(page)).toEqual(["Sub", "Main"]);
+    await expect(handles.first()).toBeFocused();
+  });
+
   test("dragging a stream saves the new order", async ({ frigateApp }) => {
     const capture = await installRoutes(frigateApp.page);
     await frigateApp.goto(SETTINGS_URL);
@@ -165,7 +182,19 @@ test.describe("live stream order and transcoded streams @medium", () => {
       .poll(() => streamNames(frigateApp.page))
       .toEqual(["Main", "Sub"]);
 
-    await frigateApp.page.getByText("Snapshots", { exact: true }).click();
+    if (frigateApp.isMobile) {
+      await frigateApp.page
+        .getByRole("link", { name: "Search settings" })
+        .click();
+    } else {
+      // drafts outlive a visit to the system pages
+      await systemTab(frigateApp, "storage").click();
+      await expect(frigateApp.page).toHaveURL(/\/system#storage/);
+    }
+    await frigateApp.page.getByRole("searchbox").fill("Snapshots");
+    await frigateApp.page
+      .getByRole("link", { name: "Snapshots Camera" })
+      .click();
     await frigateApp.page.getByRole("button", { name: "Save All" }).click();
 
     await expect.poll(() => capture.saved()).not.toBeNull();

@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { FaTriangleExclamation } from "react-icons/fa6";
 import { MdHighQuality } from "react-icons/md";
 import { Button } from "@/components/ui/button";

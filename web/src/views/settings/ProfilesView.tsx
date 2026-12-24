@@ -4,7 +4,7 @@ import { useForm, FormProvider } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import useSWR from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Pencil, Trash2 } from "lucide-react";
 import {
@@ -62,7 +62,6 @@ import { Label } from "@/components/ui/label";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 
 type ProfilesViewProps = {
-  setUnsavedChanges?: React.Dispatch<React.SetStateAction<boolean>>;
   profileState?: ProfileState;
   profilesUIEnabled?: boolean;
   setProfilesUIEnabled?: React.Dispatch<React.SetStateAction<boolean>>;
@@ -186,7 +185,7 @@ export default function ProfilesView({
 
       setAddingProfile(true);
       try {
-        await axios.put("config/set", {
+        await apiClient.put("config/set", {
           requires_restart: 0,
           config_data: {
             profiles: { [id]: { friendly_name: friendlyName } },
@@ -218,7 +217,7 @@ export default function ProfilesView({
     async (profile: string | null) => {
       setActivating(true);
       try {
-        await axios.put("camera/*/set/profile", {
+        await apiClient.put("camera/*/set/profile", {
           value: profile ?? "none",
         });
         await updateProfiles();
@@ -233,7 +232,7 @@ export default function ProfilesView({
         );
       } catch (err) {
         const message =
-          axios.isAxiosError(err) && err.response?.data?.message
+          apiClient.isApiError(err) && err.response?.data?.message
             ? String(err.response.data.message)
             : undefined;
         toast.error(
@@ -255,7 +254,7 @@ export default function ProfilesView({
     try {
       // If this profile is active, deactivate it first
       if (activeProfile === deleteProfile) {
-        await axios.put("camera/*/set/profile", { value: "none" });
+        await apiClient.put("camera/*/set/profile", { value: "none" });
       }
 
       // Remove the profile from all cameras and the top-level definition
@@ -275,7 +274,7 @@ export default function ProfilesView({
         configData.cameras = cameraData;
       }
 
-      await axios.put("config/set", {
+      await apiClient.put("config/set", {
         requires_restart: 0,
         config_data: configData,
       });
@@ -292,7 +291,7 @@ export default function ProfilesView({
       );
     } catch (err) {
       const errorMessage =
-        axios.isAxiosError(err) && err.response?.data?.message
+        apiClient.isApiError(err) && err.response?.data?.message
           ? String(err.response.data.message)
           : undefined;
       toast.error(
@@ -330,7 +329,7 @@ export default function ProfilesView({
 
     setRenaming(true);
     try {
-      await axios.put("config/set", {
+      await apiClient.put("config/set", {
         requires_restart: 0,
         config_data: {
           profiles: {

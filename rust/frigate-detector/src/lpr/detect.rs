@@ -1,43 +1,37 @@
-use image::RgbImage;
-use image::imageops::{FilterType, resize};
+use crate::track::image::{Image, Interpolation, resize};
 
-pub const LPR_EMBEDDING_SIZE: u32 = 256;
+pub const LPR_EMBEDDING_SIZE: usize = 256;
 
-/// Letterbox an RGB image into a `[1, 3, 256, 256]` float32 NCHW tensor normalized to `[0, 1]`.
+/// Letterbox a BGR image into a `[1, 3, 256, 256]` float32 NCHW tensor normalized to `[0, 1]`.
 /// Returns `(tensor_nchw, x_offset, y_offset, scale_x, scale_y)`.
-pub fn preprocess_yolov9(image: &RgbImage) -> (Vec<f32>, f32, f32, f32, f32) {
-    let (img_w, img_h) = (image.width(), image.height());
-    let size = LPR_EMBEDDING_SIZE as f32;
-
-    let (resized_w, resized_h) = if img_w > img_h {
-        let nh = ((((img_h as f32 / img_w as f32) * size) / 4.0).floor() * 4.0).max(4.0) as u32;
-        (LPR_EMBEDDING_SIZE, nh)
-    } else {
-        let nw = ((((img_w as f32 / img_h as f32) * size) / 4.0).floor() * 4.0).max(4.0) as u32;
-        (nw, LPR_EMBEDDING_SIZE)
+pub fn preprocess_yolov9(image: &Image) -> (Vec<f32>, f32, f32, f32, f32) {
+    let size = LPR_EMBEDDING_SIZE;
+    let short = |a: usize, b: usize| {
+        (((a as f64 / b as f64 * size as f64) / 4.0).floor() as usize * 4).max(4)
     };
+    let (width, height) = if image.width > image.height {
+        (size, short(image.height, image.width))
+    } else {
+        (short(image.width, image.height), size)
+    };
+    let resized = resize(image, width, height, Interpolation::Linear);
+    let (x_offset, y_offset) = ((size - width) / 2, (size - height) / 2);
 
-    let resized = resize(image, resized_w, resized_h, FilterType::Triangle);
-    let x_offset = ((LPR_EMBEDDING_SIZE - resized_w) / 2) as usize;
-    let y_offset = ((LPR_EMBEDDING_SIZE - resized_h) / 2) as usize;
-
-    let s = LPR_EMBEDDING_SIZE as usize;
-    let plane = s * s;
+    let plane = size * size;
     let mut tensor = vec![0.0f32; 3 * plane];
-
-    for y in 0..resized_h as usize {
-        for x in 0..resized_w as usize {
-            let p = resized.get_pixel(x as u32, y as u32).0;
-            let dst_idx = (y + y_offset) * s + (x + x_offset);
-            tensor[dst_idx] = p[0] as f32 / 255.0;
-            tensor[plane + dst_idx] = p[1] as f32 / 255.0;
-            tensor[2 * plane + dst_idx] = p[2] as f32 / 255.0;
+    for (i, px) in resized.data.as_chunks::<3>().0.iter().enumerate() {
+        let at = (i / width + y_offset) * size + i % width + x_offset;
+        for c in 0..3 {
+            tensor[c * plane + at] = f32::from(px[c]) / 255.0;
         }
     }
-
-    let scale_x = img_w as f32 / resized_w as f32;
-    let scale_y = img_h as f32 / resized_h as f32;
-    (tensor, x_offset as f32, y_offset as f32, scale_x, scale_y)
+    (
+        tensor,
+        x_offset as f32,
+        y_offset as f32,
+        image.width as f32 / width as f32,
+        image.height as f32 / height as f32,
+    )
 }
 
 /// Decode YOLOv9-256 predictions (`[N, 7]` where `pred[1..5]` is bbox and `pred[6]` is score).
@@ -45,8 +39,8 @@ pub fn preprocess_yolov9(image: &RgbImage) -> (Vec<f32>, f32, f32, f32, f32) {
 #[allow(clippy::too_many_arguments)]
 pub fn decode_yolov9(
     predictions: &[f32],
-    img_w: u32,
-    img_h: u32,
+    img_w: usize,
+    img_h: usize,
     x_offset: f32,
     y_offset: f32,
     scale_x: f32,

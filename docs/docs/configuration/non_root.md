@@ -25,6 +25,14 @@ The supervisor applies `PUID`, `PGID`, and `EXTRA_GROUPS` directly when it start
 
 `FRIGATE_RUN_AS_ROOT` is matched against the exact lowercase string `true`. `True`, `TRUE`, and `1` are all ignored. `FRIGATE_DEVICE_ACLS` works the same way: only the lowercase string `false` turns off the automatic device grants.
 
+### Rootless Podman
+
+With Podman's default rootless UID mapping, container UID 0 maps to the unprivileged user who started Podman. Frigate keeps that identity and its inherited groups for all services. It skips the ownership sweep and device ACL changes. Make sure that user can write to both bind mounts and access the devices on the host.
+
+For a GPU that relies on host group membership, pass `--group-add keep-groups` along with your device mapping, for example `--device /dev/dri/renderD128`. Use a runtime that supports `keep-groups`, such as crun. On SELinux hosts, use appropriate labels for your bind mounts.
+
+Leave `PUID`, `PGID`, `EXTRA_GROUPS`, `FRIGATE_RUN_AS_ROOT`, and `FRIGATE_ROOT_SERVICES` unset for this behavior. Setting any of them selects the explicit run modes above. With `--userns=keep-id` and a nonzero container UID, Frigate uses the container user directly.
+
 ### Keeping individual services root
 
 `FRIGATE_ROOT_SERVICES` takes a comma separated list of `frigate` and `http`. The `http` service is the HTTP server, which also runs the camera streams, so it runs as root whenever `frigate` is listed too. `go2rtc` is no longer a service and is ignored with a warning. `nginx` was replaced by `http` and stops the boot with a message saying so. A listed service keeps running as root, and everything else about non-root operation still applies: `PUID`/`PGID` remapping, the ownership sweep, and ownership of the files those services create.

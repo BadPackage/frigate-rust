@@ -14,7 +14,7 @@ import { Button } from "../ui/button";
 import { ExportMode } from "@/types/filter";
 import { FaArrowDown } from "react-icons/fa";
 import { LuAudioLines } from "react-icons/lu";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Input } from "../ui/input";
 import { TimeRange } from "@/types/timeline";
@@ -51,7 +51,7 @@ import {
 } from "../ui/command";
 import { IconRenderer } from "../icons/IconPicker";
 import * as LuIcons from "react-icons/lu";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer";
 import SaveExportOverlay from "./SaveExportOverlay";
 import { baseUrl } from "@/api/baseUrl";
@@ -168,7 +168,7 @@ export default function ExportDialog({
       let exportCaseId: string | undefined = selectedCaseId;
 
       if (selectedCaseId === "new" && singleNewCaseName.trim().length > 0) {
-        const caseResp = await axios.post("cases", {
+        const caseResp = await apiClient.post<{ id: string }>("cases", {
           name: singleNewCaseName.trim(),
           description: singleNewCaseDescription.trim() || undefined,
         });
@@ -177,7 +177,7 @@ export default function ExportDialog({
         exportCaseId = undefined;
       }
 
-      await axios.post<StartExportResponse>(
+      await apiClient.post<StartExportResponse>(
         `export/${camera}/start/${Math.round(range.after)}/end/${Math.round(range.before)}`,
         {
           source: "recordings",
@@ -820,7 +820,7 @@ export function ExportContent({
     setIsStartingBatchExport(true);
 
     try {
-      const response = await axios.post<BatchExportResponse>(
+      const response = await apiClient.post<BatchExportResponse>(
         "exports/batch",
         payload,
       );

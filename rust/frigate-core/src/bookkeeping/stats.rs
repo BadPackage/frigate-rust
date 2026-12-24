@@ -1,6 +1,7 @@
 //! `StatsEmitter`: collects system, process, storage, SHM, GPU, detector,
 //! stream, and embeddings stats every 15s into an 80-point ring buffer and
 //! publishes `"stats"` to MQTT/WebSocket every `mqtt.stats_interval` seconds.
+//! `StatsStore` keeps the samples and long-term averages across restarts.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
@@ -10,8 +11,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use memmap2::Mmap;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::bookkeeping::stats_store::{RAW, StatsStore, Tier};
 use crate::bookkeeping::storage::StorageMaintainer;
 use crate::config::CoreConfig;
 use crate::db::now_unix_f64;
@@ -20,6 +23,9 @@ use crate::guard::StopSignal;
 
 const FREQUENCY_STATS_POINTS_SECS: u64 = 15;
 const MAX_STATS_POINTS: usize = 80;
+const SAMPLES_PER_SAVE: usize = 20;
+const WINDOW_SECS: f64 = 3600.0;
+const WINDOWS_KEY: &str = "camera_windows";
 const VERSION_REFRESH_SECS: u64 = 86_400;
 const HARDWARE_ERROR_COOLDOWN_SECS: u64 = 3600;
 
@@ -46,15 +52,24 @@ struct StatsInner {
     amd_cooldown_until: Option<Instant>,
     proc_samples: HashMap<u32, ProcCpuSample>,
     prev_sys_cpu: Option<(u64, u64)>, // (busy, total)
-    reconnect_history: HashMap<String, VecDeque<(Instant, u64)>>,
-    stall_history: HashMap<String, VecDeque<Instant>>,
+    windows: CameraWindows,
+    last_reconnects: HashMap<String, u64>,
+    unsaved: Vec<(i64, Value)>,
     genai: GenAiStatsCache,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct CameraWindows {
+    reconnects: HashMap<String, VecDeque<(f64, u64)>>,
+    stalls: HashMap<String, VecDeque<f64>>,
 }
 
 pub struct StatsEmitter {
     config: Arc<RwLock<CoreConfig>>,
     dispatcher: Arc<CoreDispatcher>,
     storage: Arc<StorageMaintainer>,
+    store: Option<StatsStore>,
     started_at: Instant,
     inner: Mutex<StatsInner>,
 }
@@ -70,22 +85,48 @@ impl StatsEmitter {
         } else {
             "disabled".to_string()
         };
+        let store_path = config
+            .read()
+            .unwrap()
+            .database_path
+            .with_file_name("stats.db");
+        let store = StatsStore::open(&store_path)
+            .inspect_err(|e| warning!("Stats history will not survive restarts: {e}"))
+            .ok();
+        let mut history = VecDeque::with_capacity(MAX_STATS_POINTS);
+        let mut windows = CameraWindows::default();
+        if let Some(store) = &store {
+            let samples = store
+                .load(RAW, now_unix_f64() as i64)
+                .inspect_err(|e| warning!("Failed to load stats history: {e}"))
+                .unwrap_or_default();
+            let excess = samples.len().saturating_sub(MAX_STATS_POINTS);
+            history.extend(samples.into_iter().skip(excess));
+            windows = store
+                .load_state(WINDOWS_KEY)
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+        }
         let emitter = Arc::new(Self {
+            store,
             config,
             dispatcher,
             storage,
             started_at: Instant::now(),
             inner: Mutex::new(StatsInner {
                 latest: json!({}),
-                history: VecDeque::with_capacity(MAX_STATS_POINTS),
+                history,
                 latest_version: initial_version,
                 last_version_check: None,
                 nvidia_cooldown_until: None,
                 amd_cooldown_until: None,
                 proc_samples: HashMap::new(),
                 prev_sys_cpu: None,
-                reconnect_history: HashMap::new(),
-                stall_history: HashMap::new(),
+                windows,
+                last_reconnects: HashMap::new(),
+                unsaved: Vec::new(),
                 genai: GenAiStatsCache::default(),
             }),
         });
@@ -121,6 +162,39 @@ impl StatsEmitter {
             .collect()
     }
 
+    pub fn get_long_term_history(&self, tier: Tier, keys: Option<&[String]>) -> Vec<Value> {
+        let Some(store) = &self.store else {
+            return Vec::new();
+        };
+        let samples = store
+            .load(tier, now_unix_f64() as i64)
+            .inspect_err(|e| warning!("Failed to load long-term stats: {e}"))
+            .unwrap_or_default();
+        match keys.filter(|k| !k.is_empty()) {
+            Some(keys) => samples
+                .iter()
+                .map(|snap| filter_snapshot_keys(snap, keys))
+                .collect(),
+            None => samples,
+        }
+    }
+
+    fn save_history(&self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let (samples, windows) = {
+            let mut guard = self.inner.lock().unwrap();
+            (std::mem::take(&mut guard.unsaved), json!(guard.windows))
+        };
+        if samples.is_empty() {
+            return;
+        }
+        if let Err(e) = store.save(&samples, (WINDOWS_KEY, &windows), now_unix_f64() as i64) {
+            warning!("Failed to save stats history: {e}");
+        }
+    }
+
     pub fn run(self: Arc<Self>, stop: StopSignal) {
         if stop.wait_timeout(Duration::from_secs(10)) {
             return;
@@ -131,13 +205,20 @@ impl StatsEmitter {
         loop {
             self.maybe_refresh_latest_version();
             let snap = self.collect_snapshot();
-            {
+            let save_due = {
                 let mut guard = self.inner.lock().unwrap();
                 guard.latest = snap.clone();
                 if guard.history.len() >= MAX_STATS_POINTS {
                     guard.history.pop_front();
                 }
                 guard.history.push_back(snap.clone());
+                if self.store.is_some() {
+                    guard.unsaved.push(stored_sample(&snap));
+                }
+                guard.unsaved.len() >= SAMPLES_PER_SAVE
+            };
+            if save_due {
+                self.save_history();
             }
 
             let stats_interval = self.config.read().unwrap().mqtt.stats_interval.max(15);
@@ -154,6 +235,7 @@ impl StatsEmitter {
             counter = counter.wrapping_add(1);
 
             if stop.wait_timeout(Duration::from_secs(FREQUENCY_STATS_POINTS_SECS)) {
+                self.save_history();
                 break;
             }
         }
@@ -231,9 +313,7 @@ impl StatsEmitter {
 
         {
             let mut guard = self.inner.lock().unwrap();
-            let one_hour_ago = Instant::now()
-                .checked_sub(Duration::from_secs(3600))
-                .unwrap_or_else(Instant::now);
+            let one_hour_ago = now_wall - WINDOW_SECS;
 
             for (cam_name, cam_cfg) in &cfg.cameras {
                 let s_cam = stream_json
@@ -296,32 +376,35 @@ impl StatsEmitter {
                 };
 
                 // Track reconnects & stalls over rolling 1h window
-                let cur_reconnects = s_stream
+                let new_reconnects = s_stream
                     .and_then(|s| s.get("reconnects").and_then(Value::as_u64))
+                    .map(|current| {
+                        let previous = guard.last_reconnects.insert(cam_name.clone(), current);
+                        new_since(previous, current)
+                    })
                     .unwrap_or(0);
-                let rec_q = guard.reconnect_history.entry(cam_name.clone()).or_default();
-                rec_q.push_back((Instant::now(), cur_reconnects));
-                while rec_q.front().is_some_and(|(t, _)| *t < one_hour_ago) {
-                    rec_q.pop_front();
+                let rec_q = guard
+                    .windows
+                    .reconnects
+                    .entry(cam_name.clone())
+                    .or_default();
+                if new_reconnects > 0 {
+                    rec_q.push_back((now_wall, new_reconnects));
                 }
-                let reconnects_last_hour = rec_q
-                    .front()
-                    .map(|(_, first)| cur_reconnects.saturating_sub(*first))
-                    .unwrap_or(0);
+                rec_q.retain(|(t, _)| (one_hour_ago..=now_wall).contains(t));
+                let reconnects_last_hour: u64 = rec_q.iter().map(|(_, n)| n).sum();
 
                 let det_frame = d_cam
                     .and_then(|c| c.get("detection_frame").and_then(Value::as_f64))
                     .unwrap_or(0.0);
-                let stall_q = guard.stall_history.entry(cam_name.clone()).or_default();
+                let stall_q = guard.windows.stalls.entry(cam_name.clone()).or_default();
                 if det_frame > 0.0 {
                     let threshold = (2.0 / camera_fps.max(0.1)).max(2.0);
                     if now_wall - det_frame > threshold {
-                        stall_q.push_back(Instant::now());
+                        stall_q.push_back(now_wall);
                     }
                 }
-                while stall_q.front().is_some_and(|t| *t < one_hour_ago) {
-                    stall_q.pop_front();
-                }
+                stall_q.retain(|t| (one_hour_ago..=now_wall).contains(t));
                 let stalls_last_hour = stall_q.len() as u64;
 
                 let expected_fps = cam_cfg.detect.fps;
@@ -377,22 +460,22 @@ impl StatsEmitter {
         for det in &cfg.detectors {
             let (det_start, inf_ms) = read_detector_shm(det.index, now_wall, now_mono);
             let pid_str = det_pid.map(|p| p.to_string());
-            let det_cpu = pid_str
-                .as_deref()
-                .and_then(|p| cpu_usages.get(p))
-                .and_then(|u| u.get("cpu").cloned());
-            let det_mem = pid_str
-                .as_deref()
-                .and_then(|p| cpu_usages.get(p))
-                .and_then(|u| u.get("mem").cloned());
+            let process = pid_str.as_deref().and_then(|p| cpu_usages.get(p));
+            let runner = det_cams_json
+                .as_ref()
+                .and_then(|v| v.get("detectors"))
+                .and_then(|v| v.get(&det.name));
             detectors_out.insert(
                 det.name.clone(),
                 json!({
                     "inference_speed": inf_ms,
                     "detection_start": det_start,
                     "pid": det_pid,
-                    "cpu": det_cpu,
-                    "mem": det_mem,
+                    "cpu": process.and_then(|u| u.get("cpu")),
+                    "mem": process.and_then(|u| u.get("mem")),
+                    "rss_mib": process.and_then(|u| u.get("rss_mib")),
+                    "provider": runner.and_then(|r| r.get("provider")),
+                    "latency": runner.and_then(|r| r.get("latency")),
                 }),
             );
         }
@@ -783,14 +866,16 @@ fn collect_proc_stats(inner: &mut StatsInner) -> (Map<String, Value>, Option<Val
         let proc_elapsed = (uptime_secs - (starttime as f64) / clk_tck).max(1.0);
         let avg_cpu = (((total_jiffies as f64) / clk_tck) * 100.0 / proc_elapsed) as u64;
 
-        let mem_pct = fs::read_to_string(format!("/proc/{pid}/statm"))
+        let rss_kb = fs::read_to_string(format!("/proc/{pid}/statm"))
             .ok()
             .and_then(|s| {
                 s.split_whitespace()
                     .nth(1)
                     .and_then(|v| v.parse::<f64>().ok())
             })
-            .map(|rss_pages| round1((rss_pages * page_kb) / mem_limit_kb * 100.0))
+            .map(|rss_pages| rss_pages * page_kb);
+        let mem_pct = rss_kb
+            .map(|kb| round1(kb / mem_limit_kb * 100.0))
             .unwrap_or(0.0);
 
         let cpu_str = format!("{:.1}", instant_cpu);
@@ -812,6 +897,7 @@ fn collect_proc_stats(inner: &mut StatsInner) -> (Map<String, Value>, Option<Val
                 "cpu": cpu_str,
                 "cpu_average": avg_cpu.to_string(),
                 "mem": mem_str,
+                "rss_mib": rss_kb.map(|kb| round1(kb / 1024.0)),
                 "cmdline": redact_credentials(&cmdline),
             }),
         );
@@ -954,6 +1040,24 @@ fn collect_gpu_stats(cfg: &CoreConfig, inner: &mut StatsInner) -> Map<String, Va
     out
 }
 
+/// The reconnect counter starts over whenever the stream process restarts.
+fn new_since(previous: Option<u64>, current: u64) -> u64 {
+    match previous {
+        Some(previous) if current >= previous => current - previous,
+        Some(_) => current,
+        None => 0,
+    }
+}
+
+fn stored_sample(snap: &Value) -> (i64, Value) {
+    let mut sample = snap.clone();
+    if let Some(root) = sample.as_object_mut() {
+        root.remove("cpu_usages");
+    }
+    let ts = sample["service"]["last_updated"].as_i64().unwrap_or(0);
+    (ts, sample)
+}
+
 /// Filter a stats snapshot by dot-notation keys, matching `StatsEmitter.get_stats_history`.
 pub fn filter_snapshot_keys(snap: &Value, keys: &[String]) -> Value {
     let Some(root) = snap.as_object() else {
@@ -1033,6 +1137,13 @@ mod tests {
         assert!(filtered["cameras"]["back"].get("process_fps").is_none());
         assert_eq!(filtered["service"]["last_updated"], json!(12345));
         assert!(filtered["service"].get("uptime").is_none());
+    }
+
+    #[test]
+    fn counts_reconnects_across_stream_restarts() {
+        assert_eq!(new_since(None, 4), 0);
+        assert_eq!(new_since(Some(4), 6), 2);
+        assert_eq!(new_since(Some(6), 1), 1);
     }
 
     #[test]

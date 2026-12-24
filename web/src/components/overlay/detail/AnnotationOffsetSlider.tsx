@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { flushSync } from "react-dom";
-import { throttle } from "lodash";
+import { useThrottledSlider } from "@/hooks/use-throttled-slider";
 import { Slider } from "@/components/ui/slider";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../../ui/popover";
 import { useDetailStream } from "@/context/detail-stream-context";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useSWRConfig } from "swr";
 import { toast } from "sonner";
 import { Trans, useTranslation } from "react-i18next";
@@ -16,7 +16,7 @@ import {
   ANNOTATION_OFFSET_MIN,
   ANNOTATION_OFFSET_STEP,
 } from "@/lib/const";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { useIsAdmin } from "@/hooks/use-is-admin";
 import { useDocDomain } from "@/hooks/use-doc-domain";
 import { Link } from "react-router-dom";
@@ -53,16 +53,10 @@ export default function AnnotationOffsetSlider({
     [setAnnotationOffset, onApplyOffset],
   );
 
-  const throttledApplyOffset = useMemo(
-    () =>
-      throttle(applyOffset, SLIDER_DRAG_THROTTLE_MS, {
-        leading: true,
-        trailing: true,
-      }),
-    [applyOffset],
+  const throttledApplyOffset = useThrottledSlider(
+    applyOffset,
+    SLIDER_DRAG_THROTTLE_MS,
   );
-
-  useEffect(() => () => throttledApplyOffset.cancel(), [throttledApplyOffset]);
 
   const handleChange = useCallback(
     (values: number[]) => {
@@ -104,7 +98,7 @@ export default function AnnotationOffsetSlider({
     setIsSaving(true);
     try {
       // save value in milliseconds to config
-      await axios.put(
+      await apiClient.put(
         `config/set?cameras.${camera}.detect.annotation_offset=${annotationOffset}`,
         { requires_restart: 0 },
       );

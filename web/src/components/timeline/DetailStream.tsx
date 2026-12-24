@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TrackingDetailsSequence } from "@/types/timeline";
 import { getLifecycleItemDescription } from "@/utils/lifecycleUtil";
 import { useDetailStream } from "@/context/detail-stream-context";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import useUserInteraction from "@/hooks/use-user-interaction";
 import {
   formatUnixTimestampToDateTime,
@@ -26,7 +26,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Link } from "react-router-dom";
 import { Switch } from "@/components/ui/switch";
 import { useUserPersistence } from "@/hooks/use-user-persistence";
-import { isDesktop, isIOS, isMobile } from "react-device-detect";
+import { isDesktop, isIOS, isMobile } from "@/utils/device";
 import { resolveZoneName } from "@/hooks/use-zone-friendly-name";
 import { PiSlidersHorizontalBold } from "react-icons/pi";
 import { MdAutoAwesome } from "react-icons/md";
@@ -193,8 +193,7 @@ export default function DetailStream({
 
     if (element) {
       setProgrammaticScroll();
-      scrollIntoView(element, {
-        scrollMode: "if-needed",
+      scrollIntoViewIfNeeded(element, {
         behavior: isMobile && isIOS && !isPWA && isInIframe ? "auto" : "smooth",
       });
     }
@@ -242,8 +241,7 @@ export default function DetailStream({
 
         if (isFullyInvisible) {
           setProgrammaticScroll();
-          scrollIntoView(element, {
-            scrollMode: "if-needed",
+          scrollIntoViewIfNeeded(element, {
             behavior:
               isMobile && isIOS && !isPWA && isInIframe ? "auto" : "smooth",
           });

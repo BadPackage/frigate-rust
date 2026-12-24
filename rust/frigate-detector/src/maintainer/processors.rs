@@ -17,13 +17,18 @@ use crate::embeddings::{
     EmbeddingsDb, EmbeddingsService, SearchStatsFile, ZScoreNormalization, cosine_distance,
     deserialize_f32_le,
 };
-use crate::face::{FaceConfigureParams, FaceEngine, FaceProcessMode, FaceProcessShmParams};
-use crate::lpr::LprEngine;
-use crate::lpr::matcher::{
-    PlateObservation, apply_replace_rules, cluster_representative, jaro_winkler_similarity,
-    match_known_plate, passes_plate_filters,
+use crate::face::{
+    FaceConfigureParams, FaceEngine, FaceMatchResult, FaceProcessMode, FaceProcessShmParams,
+    ShmCropReader, crop_rgb,
 };
-use crate::shm::Frames;
+use crate::lpr::matcher::{
+    PlateObservation, cluster_representative, jaro_winkler_similarity, match_known_plate,
+    passes_plate_filters,
+};
+use crate::lpr::{LprEngine, OcrOptions, swap_red_blue};
+use crate::state::identity::{Candidate, FaceReading};
+use crate::track::image::{Image, Interpolation, resize};
+use crate::track::regions::calculate_region;
 use crate::whisper::{WhisperBackend, WhisperWavRequest};
 
 use super::config::{
@@ -36,12 +41,72 @@ use super::metrics::MaintainerMetrics;
 const NO_BIRD_ID: usize = 964;
 const MAX_FACE_ATTEMPTS: usize = 12;
 const MAX_FACE_ATTEMPTS_POST_REC: usize = 6;
+/// How often a person is checked again once their attempts are used up.
+const FACE_RECHECK_SECONDS: f64 = 30.0;
 const MAX_OBJECT_CLASSIFICATIONS: usize = 16;
 
-struct PersonFaceState {
-    attempts: usize,
-    recognized: bool,
-    scores: Vec<(String, f64, f64)>, // (name, score, area)
+/// (name, score, area) of each recognized face of a person.
+type FaceHistory = Vec<(String, f64, i64)>;
+
+const MAX_FACE_WEIGHT: i64 = 4000;
+const UPLOAD_DETECTION_THRESHOLD: f32 = 0.5;
+
+/// The name most faces agree on and its score, weighted by face size and
+/// confidence.
+fn weighted_face(
+    history: &[(String, f64, i64)],
+    unknown_score: f64,
+    min_faces: usize,
+) -> Option<(String, f64)> {
+    let mut names: Vec<(&str, usize, f64, f64)> = Vec::new();
+    for (name, score, area) in history.iter().filter(|(name, ..)| name != "unknown") {
+        let weight = (*area).min(MAX_FACE_WEIGHT) as f64 * (score - unknown_score) * 10.0;
+        let at = names
+            .iter()
+            .position(|(known, ..)| known == name)
+            .unwrap_or_else(|| {
+                names.push((name, 0, 0.0, 0.0));
+                names.len() - 1
+            });
+        names[at].1 += 1;
+        names[at].2 += score * weight;
+        names[at].3 += weight;
+    }
+
+    let mut best = *names.first()?;
+    for &candidate in &names[1..] {
+        if candidate.2 > best.2 {
+            best = candidate;
+        }
+    }
+    let (name, count, scores, weights) = best;
+    let tied = names.iter().any(|n| n.0 != name && n.1 == count);
+    if count < min_faces || tied || weights <= 0.0 {
+        return None;
+    }
+    Some((name.to_string(), scores / weights))
+}
+
+/// Every name the faces resembled, unknown ones included, by average score.
+fn face_candidates(guesses: &[(String, f64)]) -> Vec<Candidate> {
+    let mut list: Vec<Candidate> = Vec::new();
+    for (name, score) in guesses.iter().filter(|(name, _)| !name.is_empty()) {
+        let share = score / guesses.len() as f64;
+        match list.iter_mut().find(|c| &c.name == name) {
+            Some(known) => known.likelihood += share,
+            None => list.push(Candidate {
+                name: name.clone(),
+                likelihood: share,
+            }),
+        }
+    }
+    list.sort_by(|a, b| b.likelihood.total_cmp(&a.likelihood));
+    list
+}
+
+/// Names are one `-` separated part of a training file's name.
+fn training_label(name: &str) -> String {
+    name.replace('-', "_")
 }
 
 pub struct FaceProcessor {
@@ -51,7 +116,9 @@ pub struct FaceProcessor {
     engine: Arc<FaceEngine>,
     metrics: Arc<MaintainerMetrics>,
     configured: bool,
-    history: HashMap<String, PersonFaceState>,
+    history: HashMap<String, FaceHistory>,
+    guesses: HashMap<String, Vec<(String, f64)>>,
+    last_attempt: HashMap<String, f64>,
 }
 
 impl FaceProcessor {
@@ -71,6 +138,8 @@ impl FaceProcessor {
             metrics,
             configured: false,
             history: HashMap::new(),
+            guesses: HashMap::new(),
+            last_attempt: HashMap::new(),
         };
         if proc.config.enabled {
             proc.configure();
@@ -99,23 +168,20 @@ impl FaceProcessor {
             return;
         }
 
-        let embedder_device = if self.config.model_size == "large" {
-            self.config
-                .device
-                .clone()
-                .filter(|d| !d.is_empty())
-                .unwrap_or(default_dev)
-        } else {
-            default_dev
-        };
+        let device = self
+            .config
+            .device
+            .clone()
+            .filter(|d| !d.is_empty())
+            .unwrap_or(default_dev);
 
         let det_path = facedet_dir.join("scrfd_2.5g_bnkps.onnx");
         let emb_path = facedet_dir.join(&emb_file);
         let params = FaceConfigureParams {
             detector_path: det_path.clone(),
-            detector_device: "CPU".to_string(),
+            detector_device: device.clone(),
             embedder_path: emb_path.clone(),
-            embedder_device,
+            embedder_device: device,
             embedder_model_type: emb_type.clone(),
             face_dir: self.face_dir.clone(),
             unknown_score: self.config.unknown_score,
@@ -160,28 +226,33 @@ impl FaceProcessor {
             return;
         };
 
-        let state = self
-            .history
-            .entry(object_id.to_string())
-            .or_insert_with(|| PersonFaceState {
-                attempts: 0,
-                recognized: false,
-                scores: Vec::new(),
-            });
-
-        let cap = if state.recognized {
-            MAX_FACE_ATTEMPTS_POST_REC
-        } else {
-            MAX_FACE_ATTEMPTS
-        };
-        if state.attempts >= cap {
-            return;
+        let has_sub_label = obj_data
+            .get("sub_label")
+            .is_some_and(|label| !label.is_null() && label.as_str() != Some(""));
+        let source = obj_data.get("sub_label_source").and_then(Value::as_str);
+        let verified = has_sub_label && source != Some("memory");
+        let attempts = self.history.get(object_id).map(Vec::len);
+        let used_up = verified && attempts.is_none_or(|n| n >= MAX_FACE_ATTEMPTS_POST_REC)
+            || attempts.is_some_and(|n| n >= MAX_FACE_ATTEMPTS);
+        let now = now_unix_secs();
+        if used_up {
+            let waited = self
+                .last_attempt
+                .get(object_id)
+                .is_none_or(|last| now - last >= FACE_RECHECK_SECONDS);
+            let named_by_other = has_sub_label && source.is_none();
+            if self.config.identity_memory <= 0.0 || named_by_other || !waited {
+                return;
+            }
+        }
+        if self.config.identity_memory > 0.0 {
+            self.last_attempt.insert(object_id.to_string(), now);
         }
 
         // Prefer a detected `face` attribute box if present and >= min_area; else person box.
         let mut chosen_box = parse_box(obj_data.get("box"));
         let mut mode = FaceProcessMode::Manual;
-        let min_area = cam_cfg.face_min_area.max(self.config.min_area);
+        let min_area = cam_cfg.face_min_area;
 
         if let Some(attrs) = obj_data.get("current_attributes").and_then(Value::as_array) {
             for attr in attrs {
@@ -227,14 +298,15 @@ impl FaceProcessor {
         }
         self.metrics.record_face(start.elapsed().as_secs_f64());
 
-        let face_name = res.face_name.unwrap_or_else(|| "unknown".to_string());
         let score = res.score.unwrap_or(0.0);
-        let area = res.face_area.unwrap_or(1).max(1) as f64;
+        let guess = (res.face_name.clone().unwrap_or_default(), score);
+        let face_name = res
+            .face_name
+            .filter(|_| score > self.config.unknown_score)
+            .unwrap_or_else(|| "unknown".to_string());
 
-        state.attempts += 1;
-        state.scores.push((face_name.clone(), score, area));
-
-        if self.config.save_attempts > 0
+        if !used_up
+            && self.config.save_attempts > 0
             && !crop_bytes.is_empty()
             && res.crop_width > 0
             && res.crop_height > 0
@@ -249,45 +321,72 @@ impl FaceProcessor {
             );
         }
 
-        // Compute area-weighted score per candidate name.
-        let mut by_name: HashMap<&str, (f64, f64, usize)> = HashMap::new();
-        for (n, s, a) in &state.scores {
-            let e = by_name.entry(n.as_str()).or_insert((0.0, 0.0, 0));
-            e.0 += s * a;
-            e.1 += a;
-            e.2 += 1;
+        let history = self.history.entry(object_id.to_string()).or_default();
+        if history.len() >= MAX_FACE_ATTEMPTS {
+            history.remove(0);
         }
-        let best = by_name
-            .into_iter()
-            .filter(|(n, _)| *n != "unknown")
-            .map(|(n, (num, den, cnt))| (n.to_string(), num / den.max(1.0), cnt))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
+        history.push((face_name, score, res.face_area.unwrap_or(0)));
+        let best = weighted_face(history, self.config.unknown_score, self.config.min_faces);
+        let (name, weighted_score) = best.map_or((None, 0.0), |(name, score)| (Some(name), score));
 
-        if let Some((best_name, weighted_score, cnt)) = best
-            && cnt >= self.config.min_faces.max(1)
+        let _ = ipc.send_comms(
+            "tracked_object_update",
+            Value::String(
+                json!({
+                    "type": "face",
+                    "id": object_id,
+                    "camera": cam_cfg.name,
+                    "timestamp": now_unix_secs(),
+                    "name": name,
+                    "score": weighted_score,
+                })
+                .to_string(),
+            ),
+        );
+        let mut confirmed = None;
+        if let Some(name) = name
             && weighted_score >= self.config.recognition_threshold
         {
-            state.recognized = true;
-            ipc.publish_event_metadata("sub_label", json!([object_id, best_name, weighted_score]));
-            let _ = ipc.send_comms(
-                "tracked_object_update",
-                Value::String(
-                    json!({
-                        "type": "face",
-                        "id": object_id,
-                        "camera": cam_cfg.name,
-                        "timestamp": now_unix_secs(),
-                        "name": best_name,
-                        "score": weighted_score,
-                    })
-                    .to_string(),
-                ),
-            );
+            ipc.publish_event_metadata("sub_label", json!([object_id, name, weighted_score]));
+            confirmed = Some(name);
+        }
+
+        let guesses = self.guesses.entry(object_id.to_string()).or_default();
+        if guesses.len() >= MAX_FACE_ATTEMPTS {
+            guesses.remove(0);
+        }
+        guesses.push(guess);
+        let reading = FaceReading {
+            name: confirmed,
+            score: weighted_score,
+            candidates: face_candidates(guesses),
+            faces: guesses.len(),
+            time: frame_time.unwrap_or(now),
+        };
+        ipc.publish_event_metadata("face", json!([object_id, reading]));
+    }
+
+    /// The API's answer to a recognized upload.
+    fn named_match(&self, found: FaceMatchResult) -> Result<(String, f64), Value> {
+        let failed = |message: &str| json!({"success": false, "message": message});
+        match (found.status.as_str(), found.face_name, found.score) {
+            ("invalid_image", ..) => Err(failed("Invalid image file.")),
+            ("no_face", ..) => Err(failed("No face was detected.")),
+            ("building", ..) => Err(failed(
+                "Model is still training, please try again in a few moments.",
+            )),
+            (_, Some(name), Some(score)) if found.found => {
+                let known = score > self.config.unknown_score;
+                Ok((if known { name } else { "unknown".to_string() }, score))
+            }
+            _ => Err(failed("No face was recognized.")),
         }
     }
 
     pub fn expire_object(&mut self, object_id: &str) {
         self.history.remove(object_id);
+        self.guesses.remove(object_id);
+        self.last_attempt.remove(object_id);
     }
 
     pub fn handle_request(&mut self, topic: &str, data: &Value) -> Option<Value> {
@@ -299,13 +398,16 @@ impl FaceProcessor {
             "recognize_face" => {
                 let b64 = data.get("image").and_then(Value::as_str)?;
                 let bytes = BASE64.decode(b64).ok()?;
-                match self
-                    .engine
-                    .recognize(&bytes, self.config.detection_threshold)
-                {
-                    Ok(m) => Some(json!({"face": m.face_name, "score": m.score})),
-                    Err(err) => Some(json!({"success": false, "message": err})),
-                }
+                let found = match self.engine.recognize(&bytes, UPLOAD_DETECTION_THRESHOLD) {
+                    Ok(found) => found,
+                    Err(err) => return Some(json!({"success": false, "message": err})),
+                };
+                Some(match self.named_match(found) {
+                    Ok((name, score)) => {
+                        json!({"success": true, "face_name": name, "score": score})
+                    }
+                    Err(failure) => failure,
+                })
             }
             "register_face" => {
                 let name = data.get("face_name").and_then(Value::as_str)?;
@@ -320,7 +422,7 @@ impl FaceProcessor {
                 if let Err(err) = std::fs::create_dir_all(&target_dir) {
                     return Some(json!({"success": false, "message": err.to_string()}));
                 }
-                let filename = format!("{}.webp", now_unix_secs());
+                let filename = format!("{name}_{}.webp", now_unix_secs());
                 let dest = target_dir.join(filename);
 
                 if cropped {
@@ -330,10 +432,7 @@ impl FaceProcessor {
                         let _ = std::fs::write(&dest, &bytes);
                     }
                 } else {
-                    match self
-                        .engine
-                        .detect_crop(&bytes, self.config.detection_threshold)
-                    {
+                    match self.engine.detect_crop(&bytes, UPLOAD_DETECTION_THRESHOLD) {
                         Ok(res) if res.found => {
                             if let (Ok(img), Some(b)) = (image::load_from_memory(&bytes), res.bbox)
                             {
@@ -351,7 +450,9 @@ impl FaceProcessor {
                             }
                         }
                         Ok(_) => {
-                            return Some(json!({"success": false, "message": "No face detected"}));
+                            return Some(
+                                json!({"success": false, "message": "No face was detected."}),
+                            );
                         }
                         Err(err) => {
                             return Some(json!({"success": false, "message": err}));
@@ -359,18 +460,34 @@ impl FaceProcessor {
                     }
                 }
                 self.engine.clear_gallery();
-                Some(json!({"success": true}))
+                Some(json!({"success": true, "message": "Successfully registered face."}))
             }
             "reprocess_face" => {
                 let image_file = data.get("image_file").and_then(Value::as_str)?;
                 let path = PathBuf::from(image_file);
-                match self
-                    .engine
-                    .reprocess(&path, self.config.detection_threshold)
-                {
-                    Ok(m) => Some(json!({"face": m.face_name, "score": m.score})),
-                    Err(err) => Some(json!({"success": false, "message": err})),
+                let found = match self.engine.reprocess(&path, UPLOAD_DETECTION_THRESHOLD) {
+                    Ok(found) => found,
+                    Err(err) => return Some(json!({"success": false, "message": err})),
+                };
+                let (name, score) = match self.named_match(found) {
+                    Ok(named) => named,
+                    Err(failure) => return Some(failure),
+                };
+                let name = training_label(&name);
+                let stem = path.file_stem()?.to_str()?;
+                let parts: Vec<&str> = stem.split('-').collect();
+                if let [time, rand, timestamp, ..] = parts[..] {
+                    let renamed = format!("{time}-{rand}-{timestamp}-{name}-{score}.webp");
+                    if let Err(err) = std::fs::rename(&path, path.with_file_name(renamed)) {
+                        return Some(json!({"success": false, "message": err.to_string()}));
+                    }
                 }
+                Some(json!({
+                    "success": true,
+                    "message": format!("Successfully reprocessed face. Result: {name} (score: {score:.2})"),
+                    "face_name": name,
+                    "score": score,
+                }))
             }
             _ => None,
         }
@@ -430,7 +547,7 @@ impl BirdProcessor {
             kind: ClassifyKind::Model,
             path: model_path,
             backbone_path: None,
-            device: Some("CPU".to_string()),
+            device: Some("AUTO".to_string()),
         };
         match self.engine.load(params) {
             Ok(_) => self.loaded = true,
@@ -512,13 +629,160 @@ impl BirdProcessor {
     }
 }
 
+const STATE_SAVE_ATTEMPTS: usize = 100;
+const OBJECT_SAVE_ATTEMPTS: usize = 200;
+
+struct CameraState {
+    current: Option<String>,
+    pending: Option<String>,
+    pending_since: f64,
+    pending_count: usize,
+    last_run: Option<Instant>,
+}
+
+impl CameraState {
+    fn new() -> Self {
+        Self {
+            current: None,
+            pending: None,
+            pending_since: 0.0,
+            pending_count: 0,
+            last_run: None,
+        }
+    }
+
+    fn due(&self, now: Instant, interval: Option<f64>, motion: bool) -> bool {
+        let Some(last_run) = self.last_run else {
+            return interval.is_some_and(|i| i > 0.0) || motion;
+        };
+        let elapsed = now.duration_since(last_run).as_secs_f64();
+        interval.is_some_and(|i| i > 0.0 && elapsed > i)
+            || motion && elapsed > 1.0
+            || self.pending.is_some() && elapsed > 0.5
+    }
+
+    /// Whether the image can teach the model something: the state is new or
+    /// changing, or the score isn't perfect.
+    fn worth_saving(&self, label: &str, score: f64) -> bool {
+        score < 1.0 || self.pending.is_some() || self.current.as_deref() != Some(label)
+    }
+
+    /// Takes a state on after 3 results in a row, returning the one before and
+    /// when the new one was first seen.
+    fn verify(&mut self, label: &str, timestamp: f64) -> Option<(Option<String>, f64)> {
+        if self.current.as_deref() == Some(label) {
+            self.pending = None;
+            self.pending_count = 0;
+            return None;
+        }
+        if self.pending.as_deref() != Some(label) {
+            self.pending = Some(label.to_string());
+            self.pending_since = timestamp;
+            self.pending_count = 1;
+            return None;
+        }
+        self.pending_count += 1;
+        if self.pending_count < 3 {
+            return None;
+        }
+        self.pending_count = 0;
+        self.pending = None;
+        Some((self.current.replace(label.to_string()), self.pending_since))
+    }
+}
+
+/// The label at least 60% of 3 or more results agree on, unless that's "none".
+fn object_consensus(history: &[(String, f64)]) -> Option<(String, f64)> {
+    if history.len() < 3 {
+        return None;
+    }
+    history.iter().find_map(|(label, _)| {
+        let scores: Vec<f64> = history
+            .iter()
+            .filter(|(l, _)| l == label)
+            .map(|(_, s)| *s)
+            .collect();
+        (label != "none" && scores.len() * 10 >= history.len() * 6).then(|| {
+            (
+                label.clone(),
+                scores.iter().sum::<f64>() / scores.len() as f64,
+            )
+        })
+    })
+}
+
 struct CustomModelState {
     config: CustomModelConfig,
     labels: Vec<String>,
     loaded: bool,
-    // State classification tracking per camera: (verified_state, pending_state, pending_count, last_run)
-    cam_state: HashMap<String, (Option<String>, Option<String>, usize, Instant)>,
+    cam_state: HashMap<String, CameraState>,
     obj_history: HashMap<String, Vec<(String, f64)>>,
+}
+
+impl CustomModelState {
+    /// The best label and its score, "unknown" for a model that isn't trained.
+    fn classify(
+        &self,
+        name: &str,
+        crop: &Image,
+        engine: &ClassifyEngine,
+        metrics: &MaintainerMetrics,
+    ) -> Option<(String, f64)> {
+        if !self.loaded {
+            return Some(("unknown".to_string(), 0.0));
+        }
+        let start = Instant::now();
+        let probs = engine.predict_image(&format!("custom:{name}"), crop).ok()?;
+        metrics.record_classification(name, start.elapsed().as_secs_f64());
+        let total: f32 = probs.iter().sum();
+        let (best, score) = probs.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+        let score = (f64::from(score / total) * 100.0).round() / 100.0;
+        Some((self.labels.get(best)?.clone(), score))
+    }
+
+    fn save_attempt(
+        &self,
+        train_dir: &Path,
+        event_id: &str,
+        crop: &Image,
+        (label, score): (&str, f64),
+        default_attempts: usize,
+    ) {
+        let attempts = self.config.save_attempts.unwrap_or(default_attempts);
+        if attempts > 0 {
+            save_training_webp(
+                train_dir,
+                &training_filename(event_id, now_unix_secs(), label, score),
+                &crop.data,
+                crop.width as u32,
+                crop.height as u32,
+                attempts,
+            );
+        }
+    }
+}
+
+fn read_shm_crop(
+    engine: &ClassifyEngine,
+    frame_name: &str,
+    frame_time: Option<f64>,
+    cam_cfg: &CameraMaintainerConfig,
+    bbox: [i32; 4],
+) -> Option<Image> {
+    let params = ClassifyPredictParams {
+        name: String::new(),
+        shm_name: Some(frame_name.to_string()),
+        camera: Some(cam_cfg.name.clone()),
+        frame_time,
+        width: cam_cfg.detect_width,
+        height: cam_cfg.detect_height,
+        bbox,
+        raw_rgb_bytes: 0,
+        crop_width: 0,
+        crop_height: 0,
+    };
+    let crop = engine.crop(&params, &[]).ok()??;
+    (crop.width > 0 && crop.height > 0).then_some(crop)
 }
 
 pub struct CustomClassificationManager {
@@ -611,7 +875,14 @@ impl CustomClassificationManager {
             device: None,
         };
         match self.engine.load(params) {
-            Ok(_) => state.loaded = true,
+            Ok(_) => {
+                state.loaded = true;
+                // a retrained model may no longer know a camera's state
+                let labels = &state.labels;
+                state
+                    .cam_state
+                    .retain(|_, s| s.current.as_ref().is_some_and(|c| labels.contains(c)));
+            }
             Err(err) => {
                 crate::warning!("Custom classification model {name} not loaded yet: {err}");
                 state.loaded = false;
@@ -648,76 +919,53 @@ impl CustomClassificationManager {
         let Some(bbox) = parse_box(obj_data.get("box")) else {
             return;
         };
+        let [x1, y1, x2, y2] = bbox.map(f64::from);
+        let region = calculate_region(
+            (cam_cfg.detect_height, cam_cfg.detect_width),
+            x1,
+            y1,
+            x2,
+            y2,
+            (x2 - x1).max(y2 - y1) as i64,
+            1.0,
+        )
+        .map(|v| v as i32);
 
         for (name, state) in &mut self.models {
-            if !state.loaded {
-                continue;
-            }
             let Some(obj_cfg) = &state.config.object_config else {
                 continue;
             };
             if !obj_cfg.objects.iter().any(|o| o == obj_label) {
                 continue;
             }
+            let attempts = state.obj_history.get(object_id).map_or(0, Vec::len);
+            if attempts >= MAX_OBJECT_CLASSIFICATIONS {
+                continue;
+            }
+            let Some(crop) = read_shm_crop(&self.engine, frame_name, frame_time, cam_cfg, region)
+            else {
+                continue;
+            };
+            let Some((label, score)) = state.classify(name, &crop, &self.engine, &self.metrics)
+            else {
+                continue;
+            };
+            state.save_attempt(
+                &self.clips_dir.join(name).join("train"),
+                object_id,
+                &crop,
+                (&label, score),
+                OBJECT_SAVE_ATTEMPTS,
+            );
+            if state.loaded && score < state.config.threshold {
+                continue;
+            }
+
             let hist = state.obj_history.entry(object_id.to_string()).or_default();
-            if hist.len() >= MAX_OBJECT_CLASSIFICATIONS {
-                continue;
-            }
-
-            let start = Instant::now();
-            let params = ClassifyPredictParams {
-                name: format!("custom:{name}"),
-                shm_name: Some(frame_name.to_string()),
-                camera: Some(cam_cfg.name.clone()),
-                frame_time,
-                width: cam_cfg.detect_width,
-                height: cam_cfg.detect_height,
-                bbox,
-                raw_rgb_bytes: 0,
-                crop_width: 0,
-                crop_height: 0,
-            };
-            let Ok(res) = self.engine.predict(params, &[]) else {
-                continue;
-            };
-            if res.status != "ok" || res.probs.is_empty() {
-                continue;
-            }
-            self.metrics
-                .record_classification(name, start.elapsed().as_secs_f64());
-
-            let (best_idx, best_score) = res
-                .probs
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .map(|(i, &s)| (i, s as f64))
-                .unwrap_or((0, 0.0));
-            let Some(label) = state.labels.get(best_idx) else {
-                continue;
-            };
-            if best_score < state.config.threshold {
-                continue;
-            }
-
-            hist.push((label.clone(), best_score));
-
-            // 60% consensus over >= 3 non-"none" samples
-            let non_none: Vec<&(String, f64)> = hist.iter().filter(|(l, _)| l != "none").collect();
-            if non_none.len() < 3 {
-                continue;
-            }
-            let mut counts: HashMap<&str, (usize, f64)> = HashMap::new();
-            for (l, s) in &non_none {
-                let e = counts.entry(l.as_str()).or_insert((0, 0.0));
-                e.0 += 1;
-                e.1 += *s;
-            }
-            if let Some((winner, (cnt, score_sum))) =
-                counts.into_iter().max_by_key(|(_, (c, _))| *c)
-                && (cnt as f64 / non_none.len() as f64) >= 0.6
+            hist.push((label, score));
+            if state.loaded
+                && let Some((winner, avg_score)) = object_consensus(hist)
             {
-                let avg_score = score_sum / cnt as f64;
                 let ts = now_unix_secs();
                 if obj_cfg.classification_type == "attribute" {
                     ipc.publish_event_metadata(
@@ -772,9 +1020,6 @@ impl CustomClassificationManager {
     ) {
         let now = Instant::now();
         for (name, state) in &mut self.models {
-            if !state.loaded {
-                continue;
-            }
             let Some(st_cfg) = &state.config.state_config else {
                 continue;
             };
@@ -791,95 +1036,63 @@ impl CustomClassificationManager {
                 (cam_crop.crop[3] * h) as i32,
             ];
 
-            let entry = state.cam_state.entry(camera.to_string()).or_insert((
-                None,
-                None,
-                0,
-                now - std::time::Duration::from_secs(3600),
-            ));
-
-            let elapsed = now.duration_since(entry.3).as_secs_f64();
-            let pending_shortcut = entry.1.is_some() && elapsed >= 0.5;
-            let interval_due = st_cfg.interval.is_some_and(|i| i > 0.0 && elapsed >= i);
-            let motion_hit =
+            let motion =
                 st_cfg.motion && motion_boxes.iter().any(|mb| boxes_overlap(crop_box, *mb));
-
-            if !(pending_shortcut || interval_due || motion_hit) {
+            let entry = state
+                .cam_state
+                .entry(camera.to_string())
+                .or_insert_with(CameraState::new);
+            if !entry.due(now, st_cfg.interval, motion) {
                 continue;
             }
-            entry.3 = now;
+            entry.last_run = Some(now);
 
-            let start = Instant::now();
-            let params = ClassifyPredictParams {
-                name: format!("custom:{name}"),
-                shm_name: Some(frame_name.to_string()),
-                camera: Some(camera.to_string()),
-                frame_time,
-                width: cam_cfg.detect_width,
-                height: cam_cfg.detect_height,
-                bbox: crop_box,
-                raw_rgb_bytes: 0,
-                crop_width: 0,
-                crop_height: 0,
-            };
-            let Ok(res) = self.engine.predict(params, &[]) else {
+            let timestamp = now_unix_secs();
+            let Some(crop) = read_shm_crop(&self.engine, frame_name, frame_time, cam_cfg, crop_box)
+            else {
                 continue;
             };
-            if res.status != "ok" || res.probs.is_empty() {
-                continue;
-            }
-            self.metrics
-                .record_classification(name, start.elapsed().as_secs_f64());
-
-            let (best_idx, best_score) = res
-                .probs
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .map(|(i, &s)| (i, s as f64))
-                .unwrap_or((0, 0.0));
-            if best_score < state.config.threshold {
-                continue;
-            }
-            let Some(label) = state.labels.get(best_idx).cloned() else {
+            let Some((label, score)) = state.classify(name, &crop, &self.engine, &self.metrics)
+            else {
                 continue;
             };
-
-            if entry.0.as_deref() == Some(label.as_str()) {
-                entry.1 = None;
-                entry.2 = 0;
-                continue;
-            }
-
-            if entry.1.as_deref() == Some(label.as_str()) {
-                entry.2 += 1;
-            } else {
-                entry.1 = Some(label.clone());
-                entry.2 = 1;
-            }
-
-            if entry.2 >= 3 {
-                let prev = entry.0.replace(label.clone());
-                entry.1 = None;
-                entry.2 = 0;
-                let _ = ipc.send_comms(
-                    &format!("{camera}/classification/{name}"),
-                    Value::String(label.clone()),
+            if state.cam_state[camera].worth_saving(&label, score) {
+                state.save_attempt(
+                    &self.clips_dir.join(name).join("train"),
+                    "none-none",
+                    &crop,
+                    (&label, score),
+                    STATE_SAVE_ATTEMPTS,
                 );
-                if let Some(prev_state) = prev {
-                    ipc.publish_detection(
-                        "classification_state",
-                        json!([
-                            camera,
-                            {
-                                "model": name,
-                                "from": prev_state,
-                                "to": label,
-                                "timestamp": now_unix_secs(),
-                            }
-                        ]),
-                    );
-                }
+            }
+            if !state.loaded || score < state.config.threshold {
+                continue;
+            }
+
+            let Some((previous, since)) = state
+                .cam_state
+                .get_mut(camera)
+                .and_then(|entry| entry.verify(&label, timestamp))
+            else {
+                continue;
+            };
+            let _ = ipc.send_comms(
+                &format!("{camera}/classification/{name}"),
+                Value::String(label.clone()),
+            );
+            if let Some(previous) = previous {
+                ipc.publish_detection(
+                    "classification_state",
+                    json!([
+                        camera,
+                        {
+                            "model": name,
+                            "from": previous,
+                            "to": label,
+                            "timestamp": since,
+                        }
+                    ]),
+                );
             }
         }
     }
@@ -888,11 +1101,6 @@ impl CustomClassificationManager {
         for state in self.models.values_mut() {
             state.obj_history.remove(object_id);
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn clips_dir(&self) -> &Path {
-        &self.clips_dir
     }
 }
 
@@ -908,7 +1116,8 @@ pub struct LprProcessor {
     config: LprConfig,
     engine: Arc<LprEngine>,
     metrics: Arc<MaintainerMetrics>,
-    shm_frames: Frames,
+    shm_frames: ShmCropReader,
+    clips_dir: PathBuf,
     tracks: HashMap<String, PlateTrackState>,
 }
 
@@ -918,6 +1127,7 @@ impl LprProcessor {
         engine: Arc<LprEngine>,
         metrics: Arc<MaintainerMetrics>,
         shm_dir: PathBuf,
+        clips_dir: PathBuf,
     ) -> Self {
         if config.enabled
             && let Ok(devices) = engine.ensure_loaded()
@@ -930,7 +1140,8 @@ impl LprProcessor {
             config,
             engine,
             metrics,
-            shm_frames: Frames::new(&shm_dir),
+            shm_frames: ShmCropReader::new(shm_dir),
+            clips_dir,
             tracks: HashMap::new(),
         }
     }
@@ -950,6 +1161,7 @@ impl LprProcessor {
         &mut self,
         obj_data: &Value,
         frame_name: &str,
+        frame_time: Option<f64>,
         cam_cfg: &CameraMaintainerConfig,
         ipc: &MaintainerIpc,
     ) {
@@ -959,83 +1171,73 @@ impl LprProcessor {
         let Some(object_id) = obj_data.get("id").and_then(Value::as_str) else {
             return;
         };
-        let label = obj_data
-            .get("label")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !matches!(label, "car" | "motorcycle" | "bus" | "license_plate") {
+        let label = obj_data["label"].as_str().unwrap_or_default();
+        let native = label == "license_plate";
+        if !native && !self.config.objects.iter().any(|l| l == label) {
+            return;
+        }
+        if !worth_reading(obj_data, cam_cfg) {
             return;
         }
         let Some(obj_box) = parse_box(obj_data.get("box")) else {
             return;
         };
 
-        let yuv_len = cam_cfg.detect_width * cam_cfg.detect_height * 3 / 2;
-        let Ok(yuv) = self.shm_frames.get(frame_name, yuv_len) else {
-            return;
-        };
-        let yuv_copy = yuv.to_vec();
-
-        let mut plate_box = if label == "license_plate" {
-            Some(obj_box)
-        } else {
-            obj_data
-                .get("current_attributes")
-                .and_then(Value::as_array)
-                .and_then(|attrs| {
-                    attrs.iter().find_map(|a| {
-                        (a.get("label").and_then(Value::as_str) == Some("license_plate"))
-                            .then(|| parse_box(a.get("box")))
-                            .flatten()
-                    })
-                })
-        };
-
-        if plate_box.is_none() {
-            let Some(veh_crop) = yuv_i420_crop_rgb(
-                &yuv_copy,
-                cam_cfg.detect_width,
-                cam_cfg.detect_height,
-                obj_box,
-            ) else {
+        let (plate, plate_box) = if cam_cfg.objects_track.iter().any(|l| l == "license_plate") {
+            let found = if native {
+                Some(obj_box)
+            } else {
+                best_plate_attribute(obj_data)
+            };
+            let Some([x1, y1, x2, y2]) = found else {
                 return;
             };
-            let t0 = Instant::now();
-            if let Ok(Some(rel)) = self
-                .engine
-                .detect_plate_box(&veh_crop, self.config.detection_threshold)
-            {
-                self.metrics.record_yolov9_lpr(t0.elapsed().as_secs_f64());
-                plate_box = Some([
-                    obj_box[0] + rel[0],
-                    obj_box[1] + rel[1],
-                    obj_box[0] + rel[2],
-                    obj_box[1] + rel[3],
-                ]);
+            if box_area([x1, y1, x2, y2]) < cam_cfg.lpr_min_area {
+                return;
             }
-        }
-
-        let Some(pbox) = plate_box else {
-            return;
+            let (dx, dy) = (f64::from(x2 - x1) * 0.1, f64::from(y2 - y1) * 0.1);
+            let expanded = [
+                (f64::from(x1) - dx).max(0.0) as i32,
+                (f64::from(y1) - dy).max(0.0) as i32,
+                (f64::from(x2) + dx).min(cam_cfg.detect_width as f64) as i32,
+                (f64::from(y2) + dy).min(cam_cfg.detect_height as f64) as i32,
+            ];
+            let Some((plate, _)) = self.read_bgr(frame_name, frame_time, cam_cfg, expanded) else {
+                return;
+            };
+            (plate, expanded)
+        } else {
+            let Some((mut vehicle, origin)) =
+                self.read_bgr(frame_name, frame_time, cam_cfg, obj_box)
+            else {
+                return;
+            };
+            self.black_out_masked(&mut vehicle, origin, cam_cfg);
+            let vehicle = doubled(&vehicle);
+            let Some(found) = self.detect_plate(&vehicle) else {
+                return;
+            };
+            // the vehicle was doubled in both directions
+            if box_area(found) < cam_cfg.lpr_min_area * 4 {
+                return;
+            }
+            let plate_box = [
+                origin[0] + found[0] / 2,
+                origin[1] + found[1] / 2,
+                origin[0] + found[2] / 2,
+                origin[1] + found[3] / 2,
+            ];
+            (crop_rgb(&vehicle, found), plate_box)
         };
-        let area = ((pbox[2] - pbox[0]).max(0) as i64) * ((pbox[3] - pbox[1]).max(0) as i64);
-        if area < cam_cfg.lpr_min_area.max(self.config.min_area) {
+        if plate.data.is_empty() {
             return;
         }
-
-        let Some(plate_crop) =
-            yuv_i420_crop_rgb(&yuv_copy, cam_cfg.detect_width, cam_cfg.detect_height, pbox)
-        else {
-            return;
-        };
         self.recognize_and_publish(
             Some(object_id),
-            &plate_crop,
+            &doubled(&plate),
             None,
-            pbox,
-            area as f64,
+            plate_box,
             cam_cfg,
-            false,
             ipc,
         );
     }
@@ -1043,95 +1245,124 @@ impl LprProcessor {
     pub fn process_dedicated_frame(
         &mut self,
         frame_name: &str,
+        frame_time: Option<f64>,
         cam_cfg: &CameraMaintainerConfig,
         ipc: &MaintainerIpc,
     ) {
         if !self.config.enabled || !cam_cfg.lpr_enabled {
             return;
         }
-        let yuv_len = cam_cfg.detect_width * cam_cfg.detect_height * 3 / 2;
-        let Ok(yuv) = self.shm_frames.get(frame_name, yuv_len) else {
-            return;
-        };
-        let yuv_copy = yuv.to_vec();
-        let full_box = [
+        let whole = [
             0,
             0,
             cam_cfg.detect_width as i32,
             cam_cfg.detect_height as i32,
         ];
-        let Some(full_rgb) = yuv_i420_crop_rgb(
-            &yuv_copy,
-            cam_cfg.detect_width,
-            cam_cfg.detect_height,
-            full_box,
-        ) else {
+        let Some((frame, origin)) = self.read_bgr(frame_name, frame_time, cam_cfg, whole) else {
             return;
         };
-        let t0 = Instant::now();
-        let Ok(Some(pbox)) = self
-            .engine
-            .detect_plate_box(&full_rgb, self.config.detection_threshold)
-        else {
+        let mut masked = frame.clone();
+        self.black_out_masked(&mut masked, origin, cam_cfg);
+        let Some(plate_box) = self.detect_plate(&masked) else {
             return;
         };
-        self.metrics.record_yolov9_lpr(t0.elapsed().as_secs_f64());
-
-        let area = ((pbox[2] - pbox[0]).max(0) as i64) * ((pbox[3] - pbox[1]).max(0) as i64);
-        if area < cam_cfg.lpr_min_area.max(self.config.min_area) {
+        let plate = crop_rgb(&masked, plate_box);
+        if box_area(plate_box) < cam_cfg.lpr_min_area || plate.data.is_empty() {
             return;
         }
-        let Some(plate_crop) =
-            yuv_i420_crop_rgb(&yuv_copy, cam_cfg.detect_width, cam_cfg.detect_height, pbox)
-        else {
-            return;
-        };
-
-        self.recognize_and_publish(
-            None,
-            &plate_crop,
-            Some(&full_rgb),
-            pbox,
-            area as f64,
-            cam_cfg,
-            true,
-            ipc,
-        );
+        self.recognize_and_publish(None, &doubled(&plate), Some(frame), plate_box, cam_cfg, ipc);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn read_bgr(
+        &mut self,
+        frame_name: &str,
+        frame_time: Option<f64>,
+        cam_cfg: &CameraMaintainerConfig,
+        bbox: [i32; 4],
+    ) -> Option<(Image, [i32; 4])> {
+        let read = self.shm_frames.read_crop(
+            Some(frame_name),
+            Some(&cam_cfg.name),
+            frame_time,
+            cam_cfg.detect_width,
+            cam_cfg.detect_height,
+            bbox,
+        );
+        let (mut image, bbox) = read.ok().flatten()?;
+        if image.data.is_empty() {
+            return None;
+        }
+        swap_red_blue(&mut image);
+        Some((image, bbox))
+    }
+
+    fn black_out_masked(
+        &mut self,
+        image: &mut Image,
+        origin: [i32; 4],
+        cam_cfg: &CameraMaintainerConfig,
+    ) {
+        let Some(mask) = &cam_cfg.motion_mask else {
+            return;
+        };
+        let masked = mask.decode(cam_cfg.detect_width * cam_cfg.detect_height);
+        for (i, px) in image.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let x = origin[0] as usize + i % image.width;
+            let y = origin[1] as usize + i / image.width;
+            if masked[y * cam_cfg.detect_width + x] {
+                *px = [0; 3];
+            }
+        }
+    }
+
+    fn detect_plate(&self, image: &Image) -> Option<[i32; 4]> {
+        let started = Instant::now();
+        let found = self
+            .engine
+            .detect_plate_box(image, self.config.detection_threshold);
+        self.metrics
+            .record_yolov9_lpr(started.elapsed().as_secs_f64());
+        found.unwrap_or_else(|e| {
+            crate::warning!("License plate detection failed: {e}");
+            None
+        })
+    }
+
     fn recognize_and_publish(
         &mut self,
         object_id: Option<&str>,
-        plate_crop: &RgbImage,
-        full_frame_rgb: Option<&RgbImage>,
+        plate_image: &Image,
+        full_frame: Option<Image>,
         plate_box: [i32; 4],
-        area: f64,
         cam_cfg: &CameraMaintainerConfig,
-        dedicated: bool,
         ipc: &MaintainerIpc,
     ) {
-        let enh = if cam_cfg.lpr_enhancement > 0 {
-            cam_cfg.lpr_enhancement
-        } else {
-            self.config.enhancement
+        let dedicated = object_id.is_none();
+        let save_dir = self.config.debug_save_plates.then(|| {
+            self.clips_dir
+                .join("lpr")
+                .join(&cam_cfg.name)
+                .join(object_id.unwrap_or("dedicated-lpr"))
+        });
+        let started = Instant::now();
+        let read = self.engine.recognize_plate_crop(
+            plate_image,
+            &OcrOptions {
+                enhancement: cam_cfg.lpr_enhancement,
+                threshold: self.config.recognition_threshold,
+                replace_rules: &self.config.replace_rules,
+                save_dir: save_dir.as_deref(),
+            },
+        );
+        self.metrics.record_alpr(started.elapsed().as_secs_f64());
+        let (plate, score) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => return,
+            Err(e) => {
+                crate::warning!("License plate recognition failed: {e}");
+                return;
+            }
         };
-        let t0 = Instant::now();
-        let Ok(Some((raw_plate, char_scores))) = self.engine.recognize_plate_crop(plate_crop, enh)
-        else {
-            return;
-        };
-        self.metrics.record_alpr(t0.elapsed().as_secs_f64());
-
-        let plate = apply_replace_rules(&raw_plate, &self.config.replace_rules);
-        let score = if char_scores.is_empty() {
-            0.0
-        } else {
-            char_scores.iter().sum::<f64>() / char_scores.len() as f64
-        };
-        if score < self.config.recognition_threshold {
-            return;
-        }
 
         let now = now_unix_secs();
 
@@ -1194,18 +1425,15 @@ impl LprProcessor {
                 dedicated,
             });
         track.last_seen = now;
-        track.observations.push(PlateObservation {
-            plate,
-            score,
-            char_scores,
-            area,
-        });
+        track.observations.push(PlateObservation { plate, score });
+        let keep = ((cam_cfg.detect_fps * 5.0) as usize).max(1);
+        let excess = track.observations.len().saturating_sub(keep);
+        track.observations.drain(..excess);
 
-        let Some((best_plate, best_score, _, _)) =
-            cluster_representative(&track.observations, 0.85)
-        else {
+        let Some(best) = cluster_representative(&track.observations, 0.85) else {
             return;
         };
+        let (best_plate, best_score) = (best.plate.clone(), best.score);
 
         if !passes_plate_filters(
             &best_plate,
@@ -1253,8 +1481,13 @@ impl LprProcessor {
 
         if dedicated
             && !cam_cfg.objects_track.iter().any(|l| l == "license_plate")
-            && let Some(rgb) = full_frame_rgb
+            && let Some(mut frame) = full_frame
         {
+            swap_red_blue(&mut frame);
+            let (w, h) = (frame.width as u32, frame.height as u32);
+            let Some(rgb) = RgbImage::from_raw(w, h, frame.data) else {
+                return;
+            };
             let mut jpeg_buf = std::io::Cursor::new(Vec::new());
             if rgb.write_to(&mut jpeg_buf, ImageFormat::Jpeg).is_ok() {
                 let b64 = BASE64.encode(jpeg_buf.into_inner());
@@ -1677,7 +1910,10 @@ fn square_region(bbox: [i32; 4], frame_w: i32, frame_h: i32, scale: f64) -> [i32
 }
 
 fn training_filename(event_id: &str, timestamp: f64, name: &str, score: f64) -> String {
-    format!("{event_id}-{timestamp:.6}-{name}-{score:.2}.webp")
+    format!(
+        "{event_id}-{timestamp:.6}-{}-{score:.2}.webp",
+        training_label(name)
+    )
 }
 
 fn save_training_webp(dir: &Path, filename: &str, rgb: &[u8], w: u32, h: u32, max_files: usize) {
@@ -1706,49 +1942,166 @@ fn save_training_webp(dir: &Path, filename: &str, rgb: &[u8], w: u32, h: u32, ma
     }
 }
 
-/// Crop an `[x1, y1, x2, y2]` box out of a planar YUV420p (I420) frame directly to RGB.
-fn yuv_i420_crop_rgb(yuv: &[u8], width: usize, height: usize, bbox: [i32; 4]) -> Option<RgbImage> {
-    let x1 = bbox[0].clamp(0, width as i32) as usize;
-    let y1 = bbox[1].clamp(0, height as i32) as usize;
-    let x2 = bbox[2].clamp(0, width as i32) as usize;
-    let y2 = bbox[3].clamp(0, height as i32) as usize;
-    if x2 <= x1 || y2 <= y1 || yuv.len() < width * height * 3 / 2 {
-        return None;
+const STATIONARY_SCAN_SECONDS: f64 = 5.0;
+
+/// Skips moving objects that aren't confirmed yet, and parked ones after a
+/// few seconds.
+fn worth_reading(obj_data: &Value, cam_cfg: &CameraMaintainerConfig) -> bool {
+    if !obj_data["stationary"].as_bool().unwrap_or(false) {
+        return obj_data["position_changes"].as_i64().unwrap_or(0) != 0;
     }
+    let still = obj_data["motionless_count"].as_i64().unwrap_or(0) - cam_cfg.stationary_threshold;
+    still as f64 / cam_cfg.detect_fps.max(1.0) <= STATIONARY_SCAN_SECONDS
+}
 
-    let cw = x2 - x1;
-    let ch = y2 - y1;
-    let y_plane = width * height;
-    let uv_w = width / 2;
-    let uv_plane = uv_w * (height / 2);
-    let mut rgb = vec![0u8; cw * ch * 3];
+fn best_plate_attribute(obj_data: &Value) -> Option<[i32; 4]> {
+    let score = |a: &&Value| a["score"].as_f64().unwrap_or(0.0);
+    obj_data["current_attributes"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["label"] == "license_plate")
+        .max_by(|a, b| score(a).total_cmp(&score(b)))
+        .and_then(|a| parse_box(a.get("box")))
+}
 
-    for dy in 0..ch {
-        let sy = y1 + dy;
-        let uv_y = sy / 2;
-        for dx in 0..cw {
-            let sx = x1 + dx;
-            let y_val = yuv[sy * width + sx] as f32;
-            let uv_idx = uv_y * uv_w + (sx / 2);
-            let u_val = yuv[y_plane + uv_idx] as f32 - 128.0;
-            let v_val = yuv[y_plane + uv_plane + uv_idx] as f32 - 128.0;
+fn box_area(b: [i32; 4]) -> i64 {
+    i64::from((b[2] - b[0]).max(0)) * i64::from((b[3] - b[1]).max(0))
+}
 
-            let r = (y_val + 1.402 * v_val).clamp(0.0, 255.0) as u8;
-            let g = (y_val - 0.344136 * u_val - 0.714136 * v_val).clamp(0.0, 255.0) as u8;
-            let b = (y_val + 1.772 * u_val).clamp(0.0, 255.0) as u8;
-            let out_idx = (dy * cw + dx) * 3;
-            rgb[out_idx] = r;
-            rgb[out_idx + 1] = g;
-            rgb[out_idx + 2] = b;
-        }
-    }
-
-    RgbImage::from_raw(cw as u32, ch as u32, rgb)
+fn doubled(image: &Image) -> Image {
+    resize(
+        image,
+        image.width * 2,
+        image.height * 2,
+        Interpolation::Linear,
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::training_filename;
+    use std::time::Instant;
+
+    use serde_json::json;
+
+    use super::super::config::{CameraMaintainerConfig, CustomModelConfig};
+    use super::{
+        CameraState, FaceHistory, best_plate_attribute, face_candidates, object_consensus,
+        training_filename, weighted_face, worth_reading,
+    };
+
+    #[test]
+    fn plates_are_read_while_a_vehicle_moves_and_shortly_after() {
+        let cam = CameraMaintainerConfig {
+            detect_fps: 5.0,
+            stationary_threshold: 50,
+            ..Default::default()
+        };
+        let read = |stationary: bool, changes: i64, motionless: i64| {
+            let object = json!({
+                "stationary": stationary,
+                "position_changes": changes,
+                "motionless_count": motionless,
+            });
+            worth_reading(&object, &cam)
+        };
+        assert!(!read(false, 0, 0));
+        assert!(read(false, 1, 0));
+        assert!(read(true, 1, 75));
+        assert!(!read(true, 1, 76));
+    }
+
+    #[test]
+    fn the_most_confident_plate_attribute_wins() {
+        let object = json!({"current_attributes": [
+            {"label": "license_plate", "score": 0.6, "box": [1, 1, 2, 2]},
+            {"label": "license_plate", "score": 0.9, "box": [3, 3, 4, 4]},
+            {"label": "ups", "score": 0.99, "box": [5, 5, 6, 6]},
+        ]});
+        assert_eq!(best_plate_attribute(&object), Some([3, 3, 4, 4]));
+    }
+
+    fn faces(list: &[(&str, f64, i64)]) -> FaceHistory {
+        list.iter()
+            .map(|(n, s, a)| (n.to_string(), *s, *a))
+            .collect()
+    }
+
+    #[test]
+    fn unknown_faces_do_not_lower_a_name() {
+        let history = faces(&[
+            ("ann", 0.95, 9000),
+            ("unknown", 0.5, 9000),
+            ("ann", 0.95, 100),
+        ]);
+        let (name, score) = weighted_face(&history, 0.8, 1).unwrap();
+        assert_eq!(name, "ann");
+        assert!((score - 0.95).abs() < 1e-9);
+        assert_eq!(weighted_face(&history, 0.8, 3), None);
+    }
+
+    #[test]
+    fn tied_names_are_not_trusted() {
+        assert_eq!(
+            weighted_face(&faces(&[("ann", 0.99, 4000), ("bob", 0.9, 4000)]), 0.8, 1),
+            None
+        );
+        let history = faces(&[("ann", 0.99, 4000), ("bob", 0.9, 4000), ("ann", 0.9, 4000)]);
+        assert_eq!(weighted_face(&history, 0.8, 1).unwrap().0, "ann");
+    }
+
+    #[test]
+    fn candidates_average_over_every_face() {
+        let guesses = [("Sam", 0.4), ("Alex", 0.9), ("", 0.0), ("Alex", 0.7)]
+            .map(|(name, score)| (name.to_string(), score));
+        let list = face_candidates(&guesses);
+        assert_eq!(list[0].name, "Alex");
+        assert!((list[0].likelihood - 0.4).abs() < 1e-9);
+        assert!((list[1].likelihood - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn none_counts_against_an_object_label() {
+        let results = |x: usize, none: usize| {
+            let mut all = vec![("X".to_string(), 0.9); x];
+            all.extend(vec![("none".to_string(), 0.9); none]);
+            all
+        };
+        assert_eq!(object_consensus(&results(2, 0)), None);
+        assert_eq!(object_consensus(&results(3, 7)), None);
+        assert_eq!(object_consensus(&results(6, 4)).unwrap().0, "X");
+    }
+
+    #[test]
+    fn states_change_after_three_results_and_run_once_a_second() {
+        let mut state = CameraState::new();
+        let start = Instant::now();
+        let after = |ms| start + std::time::Duration::from_millis(ms);
+        assert!(state.due(start, None, true));
+        assert!(!state.due(start, None, false));
+        state.last_run = Some(start);
+        assert!(!state.due(after(600), None, true));
+        assert!(state.due(after(1100), None, true));
+
+        assert_eq!(state.verify("open", 1.0), None);
+        assert!(state.due(after(600), None, false));
+        assert_eq!(state.verify("open", 2.0), None);
+        assert_eq!(state.verify("open", 3.0), Some((None, 1.0)));
+        assert!(!state.worth_saving("open", 1.0));
+        assert!(state.worth_saving("open", 0.99));
+        for t in [4.0, 5.0] {
+            assert_eq!(state.verify("closed", t), None);
+        }
+        assert_eq!(
+            state.verify("closed", 6.0),
+            Some((Some("open".to_string()), 4.0))
+        );
+    }
+
+    #[test]
+    fn custom_models_are_enabled_unless_turned_off() {
+        let config: CustomModelConfig = serde_json::from_value(json!({"name": "Door"})).unwrap();
+        assert!(config.enabled);
+    }
 
     #[test]
     fn training_filename_matches_face_library_layout() {

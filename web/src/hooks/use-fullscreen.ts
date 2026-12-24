@@ -1,7 +1,5 @@
 import { RefObject, useCallback, useEffect, useMemo, useState } from "react";
-import nosleep from "nosleep.js";
-
-const NoSleep = new nosleep();
+import wakeVideo from "@/assets/wake.webm";
 
 function getFullscreenElement(): HTMLElement | null {
   return (
@@ -99,11 +97,9 @@ export function useFullscreen<T extends HTMLElement = HTMLElement>(
   const toggleFullscreen = useCallback(async () => {
     try {
       if (!getFullscreenElement()) {
-        NoSleep.enable();
         await enterFullScreen(elementRef.current!);
       } else {
         await exitFullscreen();
-        NoSleep.disable();
       }
       setError(null);
     } catch (err) {
@@ -146,6 +142,41 @@ export function useFullscreen<T extends HTMLElement = HTMLElement>(
       };
     }
   }, [elementRef, handleFullscreenChange, handleFullscreenError]);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    if (!navigator.wakeLock) {
+      // Plain HTTP camera dashboards lack the Screen Wake Lock API.
+      const video = document.createElement("video");
+      video.muted = video.loop = video.playsInline = true;
+      video.src = wakeVideo;
+      void video.play().catch(() => undefined);
+      return () => video.pause();
+    }
+
+    let lock: WakeLockSentinel | undefined;
+    let disposed = false;
+    const acquire = async () => {
+      if (document.hidden || (lock && !lock.released)) return;
+      try {
+        const next = await navigator.wakeLock.request("screen");
+        if (disposed || document.hidden || (lock && !lock.released)) {
+          await next.release();
+        } else {
+          lock = next;
+        }
+      } catch {
+        // Power saving mode or iframe permissions can prevent a wake lock.
+      }
+    };
+    void acquire();
+    document.addEventListener("visibilitychange", acquire);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", acquire);
+      void lock?.release().catch(() => undefined);
+    };
+  }, [fullscreen]);
 
   // compatibility
 

@@ -3,7 +3,7 @@ import CreateUserDialog from "@/components/overlay/CreateUserDialog";
 import SetPasswordDialog from "@/components/overlay/SetPasswordDialog";
 import { Button } from "@/components/ui/button";
 import { AuthContext } from "@/context/auth-context";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useCallback, useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FaCircleCheck } from "react-icons/fa6";
@@ -51,7 +51,7 @@ export default function SetupAccount({
   const handleSavePassword = useCallback(
     (password: string) => {
       setPasswordSaving(true);
-      axios
+      apiClient
         .put(`users/${adminUsername}/password`, { password })
         .then(() => {
           setShowPassword(false);
@@ -72,7 +72,7 @@ export default function SetupAccount({
 
   const handleCreateUser = useCallback(
     (username: string, password: string, role: string) =>
-      axios
+      apiClient
         .post("users", { username, password, role })
         .then(() => {
           setShowCreate(false);

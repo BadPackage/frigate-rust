@@ -414,6 +414,11 @@ async fn get_review_summary(
         )
     };
 
+    let data_column = if label_filter.is_some() || zone_filter.is_some() {
+        "r.data"
+    } else {
+        "''"
+    };
     let rows = db
         .query(|conn| {
             let cam_ph = vec!["?"; cams.len()].join(",");
@@ -423,7 +428,7 @@ async fn get_review_summary(
                 vals.push(rusqlite::types::Value::Text(c.clone()));
             }
             let sql = format!(
-                "SELECT r.start_time, r.severity, r.data, COALESCE(u.has_been_reviewed, 0)
+                "SELECT r.start_time, r.severity, {data_column}, COALESCE(u.has_been_reviewed, 0)
                  FROM reviewsegment r
                  LEFT OUTER JOIN userreviewstatus u
                    ON u.review_segment_id = r.id AND u.user_id = ?

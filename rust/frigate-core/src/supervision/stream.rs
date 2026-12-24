@@ -65,8 +65,15 @@ impl StreamSupervisor {
         }
     }
 
-    pub fn reconnect_stream(&self, stream_name: &str) {
-        self.send_command(json!({ "command": "reconnect", "name": stream_name }));
+    pub fn reconnect_detect_stream(&self, camera: &str) {
+        let name = self
+            .startup_config
+            .lock()
+            .ok()
+            .and_then(|config| detect_stream_name(&config["cameras"][camera]));
+        if let Some(name) = name {
+            self.send_command(json!({ "command": "reconnect", "name": name }));
+        }
     }
 
     /// Push a live camera config + internal streams + output config update to
@@ -266,18 +273,27 @@ fn arg_list(v: Option<&Value>) -> Vec<String> {
     }
 }
 
-pub(crate) fn hwaccel_for(v: Option<&Value>) -> &'static str {
-    if let Some(Value::String(preset)) = v {
-        match preset.as_str() {
-            "preset-nvidia"
-            | "preset-nvidia-h264"
-            | "preset-nvidia-h265"
-            | "preset-nvidia-mjpeg" => return "cuda",
-            "preset-vaapi" => return "vaapi",
-            _ => {}
-        }
+fn has_nvidia_gpu() -> bool {
+    if let Ok(mut entries) = std::fs::read_dir("/proc/driver/nvidia/gpus")
+        && entries.next().is_some()
+    {
+        return true;
     }
-    let joined = arg_list(v).join(" ");
+    Path::new("/dev/nvidia0").exists()
+}
+
+fn auto_detect_hwaccel() -> &'static str {
+    if has_nvidia_gpu() {
+        "cuda"
+    } else if Path::new("/dev/dri/renderD128").exists() {
+        "vaapi"
+    } else {
+        "none"
+    }
+}
+
+fn hwaccel_from_parts(parts: &[String]) -> &'static str {
+    let joined = parts.join(" ");
     if joined.contains("-hwaccel cuda") {
         "cuda"
     } else if joined.contains("-hwaccel vaapi") {
@@ -285,6 +301,28 @@ pub(crate) fn hwaccel_for(v: Option<&Value>) -> &'static str {
     } else {
         "none"
     }
+}
+
+fn hwaccel_for_with(v: Option<&Value>, auto_detect: impl FnOnce() -> &'static str) -> &'static str {
+    match v {
+        None | Some(Value::Null) => auto_detect(),
+        Some(Value::String(preset)) => match preset.trim() {
+            "" | "auto" | "preset-auto" => auto_detect(),
+            "none" | "preset-none" => "none",
+            "preset-nvidia"
+            | "preset-nvidia-h264"
+            | "preset-nvidia-h265"
+            | "preset-nvidia-mjpeg" => "cuda",
+            "preset-vaapi" => "vaapi",
+            _ => hwaccel_from_parts(&arg_list(v)),
+        },
+        Some(Value::Array(arr)) if arr.is_empty() => "none",
+        Some(_) => hwaccel_from_parts(&arg_list(v)),
+    }
+}
+
+pub(crate) fn hwaccel_for(v: Option<&Value>) -> &'static str {
+    hwaccel_for_with(v, auto_detect_hwaccel)
 }
 
 fn hwaccel_device(v: Option<&Value>) -> Option<String> {
@@ -389,6 +427,19 @@ fn build_configured_streams(cfg: &FrigateConfig) -> BTreeMap<String, Vec<String>
         streams.insert("birdseye".to_string(), vec!["birdseye:".to_string()]);
     }
     streams
+}
+
+fn detect_stream_name(camera: &Value) -> Option<String> {
+    camera["inputs"]
+        .as_array()?
+        .iter()
+        .find(|input| {
+            input["roles"]
+                .as_array()
+                .is_some_and(|roles| roles.iter().any(|r| r == "detect"))
+        })
+        .and_then(|input| input["stream"].as_str())
+        .map(str::to_string)
 }
 
 fn build_camera_server_config(
@@ -676,8 +727,8 @@ pub(crate) fn detect_onnxruntime_library() -> Option<String> {
         return Some(path);
     }
     for dir in [
-        "/usr/local/lib/onnxruntime-openvino",
         "/usr/local/lib/onnxruntime",
+        "/usr/local/lib/onnxruntime-openvino",
     ] {
         if let Ok(rd) = std::fs::read_dir(dir) {
             let mut libs: Vec<PathBuf> = rd
@@ -717,7 +768,7 @@ fn build_transcription_config(cfg: &FrigateConfig, model_cache_dir: &str) -> Val
         .extra
         .get("device")
         .and_then(Value::as_str)
-        .unwrap_or("CPU")
+        .unwrap_or("AUTO")
         .to_string();
     let model = cfg
         .audio_transcription
@@ -946,5 +997,28 @@ cameras:
         assert!(cam["record"].get("source").is_none());
 
         frigate_stream::config::Config::from_json(&out.to_string()).unwrap();
+    }
+
+    #[test]
+    fn hwaccel_for_preserves_empty_array_as_disabled_and_auto_detects_missing_or_auto() {
+        let gpu = || "cuda";
+        assert_eq!(hwaccel_for_with(None, gpu), "cuda");
+        assert_eq!(hwaccel_for_with(Some(&Value::Null), gpu), "cuda");
+        assert_eq!(hwaccel_for_with(Some(&json!("")), gpu), "cuda");
+        assert_eq!(hwaccel_for_with(Some(&json!("auto")), gpu), "cuda");
+        assert_eq!(hwaccel_for_with(Some(&json!("preset-auto")), gpu), "cuda");
+
+        // Setup wizard saves `hwaccel_args: []` when the user chooses None.
+        assert_eq!(hwaccel_for_with(Some(&json!([])), gpu), "none");
+        assert_eq!(hwaccel_for_with(Some(&json!("none")), gpu), "none");
+        assert_eq!(hwaccel_for_with(Some(&json!("preset-none")), gpu), "none");
+        assert_eq!(
+            hwaccel_for_with(Some(&json!(["-hwaccel", "vaapi"])), gpu),
+            "vaapi"
+        );
+        assert_eq!(
+            hwaccel_for_with(Some(&json!(["-threads", "2"])), gpu),
+            "none"
+        );
     }
 }

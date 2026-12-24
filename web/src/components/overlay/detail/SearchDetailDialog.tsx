@@ -1,4 +1,4 @@
-import { isDesktop, isIOS, isMobile, isSafari } from "react-device-detect";
+import { isDesktop, isIOS, isMobile, isSafari } from "@/utils/device";
 import { SearchResult } from "@/types/search";
 import useSWR from "swr";
 import { FrigateConfig } from "@/types/frigateConfig";
@@ -14,10 +14,9 @@ import {
   useRef,
   useState,
 } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Textarea } from "../../ui/textarea";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import useOptimisticState from "@/hooks/use-optimistic-state";
 import {
@@ -134,7 +133,7 @@ function TabsWithActions({
 
   return (
     <div className="flex items-center justify-between gap-1">
-      <ScrollArea className="flex-1 whitespace-nowrap">
+      <div className="no-scrollbar min-w-0 flex-1 overflow-x-auto whitespace-nowrap">
         <div className="mb-2 flex flex-row">
           <ToggleGroup
             className="*:rounded-md *:px-3 *:py-4"
@@ -165,9 +164,8 @@ function TabsWithActions({
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
-          <ScrollBar orientation="horizontal" className="h-0" />
         </div>
-      </ScrollArea>
+      </div>
       <DetailActionsMenu
         search={search}
         config={config}
@@ -879,7 +877,7 @@ function ObjectDetailsTab({
       return;
     }
 
-    axios
+    apiClient
       .post(`events/${search.id}/description`, { description: desc })
       .then((resp) => {
         if (resp.status == 200) {
@@ -926,7 +924,7 @@ function ObjectDetailsTab({
         return;
       }
 
-      axios
+      apiClient
         .put(`events/${search.id}/description/regenerate?source=${source}`)
         .then((resp) => {
           if (resp.status == 200) {
@@ -974,7 +972,7 @@ function ObjectDetailsTab({
       const subLabelScore =
         text === "" ? undefined : search.data?.sub_label_score || 1.0;
 
-      axios
+      apiClient
         .post(`${apiHost}api/events/${search.id}/sub_label`, {
           camera: search.camera,
           subLabel: text,
@@ -1044,7 +1042,7 @@ function ObjectDetailsTab({
       // set score to 1.0 if we're manually entering a new plate
       const plateScore = text === "" ? undefined : 1.0;
 
-      axios
+      apiClient
         .post(`${apiHost}api/events/${search.id}/recognized_license_plate`, {
           recognizedLicensePlate: text,
           recognizedLicensePlateScore: plateScore,
@@ -1110,10 +1108,13 @@ function ObjectDetailsTab({
     (selectedAttributes: string[]) => {
       if (!search) return;
 
-      axios
-        .post(`${apiHost}api/events/${search.id}/attributes`, {
-          attributes: selectedAttributes,
-        })
+      apiClient
+        .post<{ applied?: unknown[] }>(
+          `${apiHost}api/events/${search.id}/attributes`,
+          {
+            attributes: selectedAttributes,
+          },
+        )
         .then((response) => {
           const applied = Array.isArray(response.data?.applied)
             ? (response.data.applied as {
@@ -1175,7 +1176,7 @@ function ObjectDetailsTab({
   );
 
   const onTranscribe = useCallback(() => {
-    axios
+    apiClient
       .put(`/audio/transcribe`, { event_id: search.id })
       .then((resp) => {
         if (resp.status == 202) {

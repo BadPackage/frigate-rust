@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { useState, useCallback, useMemo, useEffect } from "react";
 import { LuPlus, LuTrash2, LuX } from "react-icons/lu";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import {
   WizardFormData,
@@ -26,7 +26,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Drawer, DrawerContent, DrawerTrigger } from "@/components/ui/drawer";
-import { isIOS, isMobile, isSafari } from "react-device-detect";
+import { isIOS, isMobile, isSafari } from "@/utils/device";
 import {
   LuInfo,
   LuExternalLink,
@@ -249,7 +249,7 @@ export default function Step3StreamConfig({
       setTestingStreams((prev) => new Set(prev).add(stream.id));
 
       try {
-        const response = await axios.get("ffprobe", {
+        const response = await apiClient.get<FfprobeResponse[]>("ffprobe", {
           params: { paths: stream.url, detailed: true },
           timeout: 10000,
         });
@@ -341,14 +341,14 @@ export default function Step3StreamConfig({
         });
         toast.success(t("cameraWizard.step3.testSuccess"));
       } catch (error) {
-        const axiosError = error as {
+        const apiError = error as {
           response?: { data?: { message?: string; detail?: string } };
           message?: string;
         };
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
-          axiosError.message ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
+          apiError.message ||
           "Connection failed";
         const catchResult: TestResult = {
           success: false,

@@ -1,12 +1,19 @@
 import Logo from "../Logo";
 import NavItem from "./NavItem";
 import { CameraGroupSelector } from "../filter/CameraGroupSelector";
-import { Link, useMatch } from "react-router-dom";
-import GeneralSettings from "../menu/GeneralSettings";
-import AccountSettings from "../menu/AccountSettings";
+import { Link, useLocation, useMatch } from "react-router-dom";
+import AccountMenu from "../menu/AccountMenu";
 import useNavigation from "@/hooks/use-navigation";
 import { baseUrl } from "@/api/baseUrl";
 import { useMemo } from "react";
+import { LuSettings } from "react-icons/lu";
+
+const SETTINGS_ITEM = {
+  id: 0,
+  icon: LuSettings,
+  title: "menu.settings",
+  url: "/settings",
+};
 
 function Sidebar() {
   const basePath = useMemo(() => new URL(baseUrl).pathname, []);
@@ -14,6 +21,7 @@ function Sidebar() {
   const isRootMatch = useMatch("/");
   const isBasePathMatch = useMatch(basePath);
 
+  const { pathname } = useLocation();
   const navbarLinks = useNavigation();
 
   return (
@@ -40,8 +48,12 @@ function Sidebar() {
         })}
       </div>
       <div className="mb-8 flex flex-col items-center gap-4">
-        <GeneralSettings />
-        <AccountSettings />
+        <NavItem
+          item={SETTINGS_ITEM}
+          Icon={LuSettings}
+          active={/^\/(settings|system|logs|config)\/?$/.test(pathname)}
+        />
+        <AccountMenu />
       </div>
     </aside>
   );

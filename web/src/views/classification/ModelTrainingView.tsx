@@ -35,7 +35,7 @@ import useOptimisticState from "@/hooks/use-optimistic-state";
 import { cn } from "@/lib/utils";
 import { CustomClassificationModelConfig } from "@/types/frigateConfig";
 import { TooltipPortal } from "@radix-ui/react-tooltip";
-import axios from "axios";
+import apiClient from "@/api/client";
 import {
   MutableRefObject,
   useCallback,
@@ -44,7 +44,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isDesktop, isMobileOnly } from "react-device-detect";
+import { isDesktop, isMobileOnly } from "@/utils/device";
 import { Trans, useTranslation } from "react-i18next";
 import { LuPencil, LuTrash2 } from "react-icons/lu";
 import { toast } from "sonner";
@@ -175,7 +175,7 @@ export default function ModelTrainingView({ model }: ModelTrainingViewProps) {
   );
 
   const trainModel = useCallback(() => {
-    axios
+    apiClient
       .post(`classification/${model.name}/train`)
       .then((resp) => {
         if (resp.status == 200) {
@@ -205,7 +205,7 @@ export default function ModelTrainingView({ model }: ModelTrainingViewProps) {
 
   const onRename = useCallback(
     (old_name: string, new_name: string) => {
-      axios
+      apiClient
         .put(`/classification/${model.name}/dataset/${old_name}/rename`, {
           new_category: new_name,
         })
@@ -242,7 +242,7 @@ export default function ModelTrainingView({ model }: ModelTrainingViewProps) {
           ? `/classification/${model.name}/train/delete`
           : `/classification/${model.name}/dataset/${targetCategory}/delete`;
 
-      axios
+      apiClient
         .post(api, { ids })
         .then((resp) => {
           setSelectedImages([]);
@@ -299,11 +299,11 @@ export default function ModelTrainingView({ model }: ModelTrainingViewProps) {
       const imageCount = selectedImages.length;
       const request =
         pageToggle == "train"
-          ? axios.post(`/classification/${model.name}/dataset/categorize`, {
+          ? apiClient.post(`/classification/${model.name}/dataset/categorize`, {
               category,
               training_files: selectedImages,
             })
-          : axios.post(
+          : apiClient.post(
               `/classification/${model.name}/dataset/${pageToggle}/reclassify`,
               {
                 ids: selectedImages,
@@ -346,7 +346,7 @@ export default function ModelTrainingView({ model }: ModelTrainingViewProps) {
 
   const onReclassify = useCallback(
     (image: string, newCategory: string) => {
-      axios
+      apiClient
         .post(
           `/classification/${model.name}/dataset/${pageToggle}/reclassify`,
           {

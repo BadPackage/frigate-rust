@@ -1,4 +1,8 @@
+use super::config::TimestampStyleConfig;
+use crate::track::camera::Attribute;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -9,6 +13,7 @@ use super::draw::{
     render_snapshot_bytes,
 };
 use super::geometry::is_better_thumbnail;
+use super::identity::{FaceReading, IdentityMemory, NameChange, apply_face, person_json};
 use super::tracked_object::{
     DetectionInput, ThumbnailData, TrackedObjectState, should_mqtt_snapshot,
     should_retain_recording, should_save_snapshot,
@@ -38,8 +43,76 @@ pub struct MqttEventMsg {
 /// MQTT snapshot payload (`{camera}/{label}/snapshot`, retained).
 #[derive(Debug, Clone)]
 pub struct MqttSnapshotMsg {
-    pub topic: String,
-    pub jpg_bytes: Vec<u8>,
+    pub topics: Vec<String>,
+    pub image: SnapshotImage,
+}
+
+/// How to render a tracked object's best frame. At full size this can take
+/// longer than a frame, so it runs on the coordinator's thread and not the
+/// tracking one.
+#[derive(Debug, Clone)]
+pub struct SnapshotImage {
+    yuv: Arc<Vec<u8>>,
+    width: usize,
+    height: usize,
+    pub frame_time: f64,
+    ext: String,
+    timestamp: bool,
+    bounding_box: bool,
+    crop: bool,
+    target_height: Option<u32>,
+    quality: Option<u8>,
+    label: String,
+    bbox: BoxI,
+    score: f64,
+    area: i64,
+    attributes: Vec<Attribute>,
+    color: [u8; 3],
+    timestamp_style: TimestampStyleConfig,
+    estimated_speed: f64,
+}
+
+impl SnapshotImage {
+    pub fn render(&self) -> Option<Vec<u8>> {
+        render_snapshot_bytes(
+            yuv420_to_rgb(&self.yuv, self.width, self.height, ColorOrder::Bgr),
+            self.frame_time,
+            &self.ext,
+            self.timestamp,
+            self.bounding_box,
+            self.crop,
+            self.target_height,
+            self.quality,
+            &self.label,
+            Some(self.bbox),
+            Some(self.score),
+            Some(self.area),
+            &self.attributes,
+            self.color,
+            Some(&self.timestamp_style),
+            self.estimated_speed,
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SnapshotFile {
+    path: PathBuf,
+    image: Option<SnapshotImage>,
+}
+
+impl SnapshotFile {
+    pub fn write(&self) {
+        let bytes = match &self.image {
+            Some(image) => image.render(),
+            None => blank_thumbnail_bytes("webp"),
+        };
+        if let Some(bytes) = bytes
+            && let Err(e) = atomic_write_file(&self.path, &bytes)
+        {
+            warning!("Failed writing snapshot {}: {e}", self.path.display());
+        }
+    }
 }
 
 /// Snapshot of a tracked object passed to PTZ autotracker math.
@@ -64,15 +137,17 @@ pub struct CameraStateOutputs {
     pub event_updates: Vec<EventUpdateMsg>,
     pub mqtt_events: Vec<MqttEventMsg>,
     pub mqtt_snapshots: Vec<MqttSnapshotMsg>,
+    pub files: Vec<SnapshotFile>,
     pub mqtt_motion: Option<&'static str>, // Some("ON") or Some("OFF")
     pub camera_activity: Value,
     pub detection_video_objects: Vec<Value>,
     pub autotrack_updates: Vec<AutotrackObjSnap>,
     pub autotrack_ends: Vec<String>,
+    pub name_changes: Vec<NameChange>,
 }
 
 struct CachedFrame {
-    yuv: Vec<u8>,
+    yuv: Arc<Vec<u8>>,
     #[allow(dead_code)]
     object_id: String,
 }
@@ -104,6 +179,7 @@ pub struct CameraState {
     last_motion_detected: f64,
     last_frame_shape: (i64, i64),
     pub autotracked_obj_id: Option<String>,
+    identities: IdentityMemory,
 }
 
 impl CameraState {
@@ -124,6 +200,7 @@ impl CameraState {
             last_motion_detected: 0.0,
             last_frame_shape: shape,
             autotracked_obj_id: None,
+            identities: IdentityMemory::default(),
         }
     }
 
@@ -159,6 +236,7 @@ impl CameraState {
         let shape = (self.config.height, self.config.width);
         if shape != self.last_frame_shape {
             self.tracked_objects.clear();
+            self.identities.clear();
             self.motion_boxes.clear();
             self.regions.clear();
             self.last_frame_shape = shape;
@@ -216,7 +294,7 @@ impl CameraState {
                 self.frame_cache.insert(
                     TimeKey::from_f64(frame_time),
                     CachedFrame {
-                        yuv: yuv.to_vec(),
+                        yuv: Arc::new(yuv.to_vec()),
                         object_id: id.clone(),
                     },
                 );
@@ -272,7 +350,7 @@ impl CameraState {
                     self.frame_cache
                         .entry(TimeKey::from_f64(frame_time))
                         .or_insert_with(|| CachedFrame {
-                            yuv: yuv.to_vec(),
+                            yuv: Arc::new(yuv.to_vec()),
                             object_id: id.clone(),
                         });
                 }
@@ -285,7 +363,7 @@ impl CameraState {
                 if (obj.label == "person"
                     && self.config.face_recognition_min_obj_area > 0
                     && obj.area >= self.config.face_recognition_min_obj_area
-                    && obj.sub_label.is_none())
+                    && obj.needs_face())
                     || (self.config.lp_objects.iter().any(|l| l == &obj.label)
                         && self.config.lpr_min_obj_area > 0
                         && obj.area >= self.config.lpr_min_obj_area
@@ -298,10 +376,12 @@ impl CameraState {
                     && obj.last_updated > obj.last_published)
                     || flags.significant_change
                     || flags.path_update
+                    || obj.identity.unpublished
             };
 
             if should_publish {
                 let obj = self.tracked_objects.get_mut(&id).unwrap();
+                obj.identity.unpublished = false;
                 obj.has_snapshot = should_save_snapshot(&self.config, obj);
                 obj.has_clip = should_retain_recording(&self.config, obj);
                 let after = obj.to_json_value();
@@ -369,10 +449,10 @@ impl CameraState {
 
                 if write_disk && let Some(obj) = self.tracked_objects.get(&id) {
                     if has_snap || has_clip {
-                        self.write_thumbnail_to_disk(obj);
+                        out.files.extend(self.thumbnail_file(obj));
                     }
                     if has_snap {
-                        self.write_snapshot_to_disk(obj);
+                        out.files.extend(self.snapshot_file(obj));
                     }
                 }
 
@@ -392,8 +472,14 @@ impl CameraState {
                     obj_json: after,
                     frame_time,
                 });
+                self.identities
+                    .remember(&id, &self.tracked_objects, &self.config);
             }
         }
+
+        out.name_changes =
+            self.identities
+                .carry(&mut self.tracked_objects, &self.config, frame_time);
 
         let now = now_ts.unwrap_or_else(unix_now);
         let mut activity_objects: Vec<Value> = Vec::new();
@@ -511,6 +597,30 @@ impl CameraState {
         Some(out)
     }
 
+    /// Returns true when the reading removed a remembered name.
+    pub fn read_face(&mut self, object_id: &str, reading: FaceReading) -> bool {
+        let Some(obj) = self.tracked_objects.get_mut(object_id) else {
+            return false;
+        };
+        let removed = apply_face(obj, reading);
+        if obj.end_time.is_some() {
+            self.identities
+                .remember(object_id, &self.tracked_objects, &self.config);
+        }
+        removed
+    }
+
+    pub fn people(&self) -> (f64, Vec<Value>, Vec<Value>) {
+        let now = self.current_frame_time;
+        let present = self
+            .tracked_objects
+            .values()
+            .filter(|o| o.label == "person" && !o.false_positive && o.end_time.is_none())
+            .map(|o| person_json(o, &self.config))
+            .collect();
+        (now, present, self.identities.to_json(&self.config, now))
+    }
+
     fn update_mqtt_motion(
         &mut self,
         frame_time: f64,
@@ -544,7 +654,7 @@ impl CameraState {
             return;
         }
 
-        let Some((jpg_bytes, _)) = self.get_object_img_bytes(
+        let Some(image) = self.snapshot_image(
             obj,
             "jpg",
             self.config.mqtt.timestamp,
@@ -557,19 +667,13 @@ impl CameraState {
             return;
         };
 
-        out.mqtt_snapshots.push(MqttSnapshotMsg {
-            topic: format!("{}/{}/snapshot", self.name, obj.label),
-            jpg_bytes: jpg_bytes.clone(),
-        });
-
+        let mut topics = vec![format!("{}/{}/snapshot", self.name, obj.label)];
         if let Some((sl, _)) = &obj.sub_label
             && self.config.all_attribute_logos.iter().any(|l| l == sl)
         {
-            out.mqtt_snapshots.push(MqttSnapshotMsg {
-                topic: format!("{}/{}/snapshot", self.name, sl),
-                jpg_bytes,
-            });
+            topics.push(format!("{}/{}/snapshot", self.name, sl));
         }
+        out.mqtt_snapshots.push(MqttSnapshotMsg { topics, image });
 
         self.best_objects
             .insert(object_type.to_string(), obj.clone());
@@ -607,10 +711,10 @@ impl CameraState {
             };
             if write_disk && let Some(obj) = self.tracked_objects.get(&id) {
                 if has_snap || has_clip {
-                    self.write_thumbnail_to_disk(obj);
+                    out.files.extend(self.thumbnail_file(obj));
                 }
                 if has_snap {
-                    self.write_snapshot_to_disk(obj);
+                    out.files.extend(self.snapshot_file(obj));
                 }
             }
             if !is_fp {
@@ -640,14 +744,16 @@ impl CameraState {
 
     pub fn shutdown(&self) {
         for obj in self.tracked_objects.values() {
-            if obj.end_time.is_none() {
-                self.write_thumbnail_to_disk(obj);
+            if obj.end_time.is_none()
+                && let Some(file) = self.thumbnail_file(obj)
+            {
+                file.write();
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn get_object_img_bytes(
+    pub fn snapshot_image(
         &self,
         obj: &TrackedObjectState,
         ext: &str,
@@ -656,7 +762,7 @@ impl CameraState {
         crop: bool,
         height: Option<u32>,
         quality: Option<u8>,
-    ) -> Option<(Vec<u8>, f64)> {
+    ) -> Option<SnapshotImage> {
         let td = obj.thumbnail_data.as_ref()?;
         let cached = self.frame_cache.get(&TimeKey::from_f64(td.frame_time))?;
         let w = self.config.width.max(1) as usize;
@@ -664,78 +770,57 @@ impl CameraState {
         if cached.yuv.len() < w * h * 3 / 2 {
             return None;
         }
-        let bgr = yuv420_to_rgb(&cached.yuv, w, h, ColorOrder::Bgr);
-        let bytes = render_snapshot_bytes(
-            &bgr,
-            td.frame_time,
-            ext,
+        Some(SnapshotImage {
+            yuv: cached.yuv.clone(),
+            width: w,
+            height: h,
+            frame_time: td.frame_time,
+            ext: ext.to_string(),
             timestamp,
             bounding_box,
             crop,
-            height,
+            target_height: height,
             quality,
-            &obj.label,
-            Some(td.bbox),
-            Some(td.score),
-            Some(td.area),
-            &td.attributes,
-            self.config.color_for(&obj.label),
-            Some(&self.config.timestamp_style),
-            td.current_estimated_speed,
-        )?;
-        Some((bytes, td.frame_time))
+            label: obj.label.clone(),
+            bbox: td.bbox,
+            score: td.score,
+            area: td.area,
+            attributes: td.attributes.clone(),
+            color: self.config.color_for(&obj.label),
+            timestamp_style: self.config.timestamp_style.clone(),
+            estimated_speed: td.current_estimated_speed,
+        })
     }
 
-    pub fn get_object_thumbnail(&self, obj: &TrackedObjectState, ext: &str) -> Option<Vec<u8>> {
-        self.get_object_img_bytes(obj, ext, false, false, true, Some(175), None)
-            .map(|(b, _)| b)
-            .or_else(|| blank_thumbnail_bytes(ext))
+    pub fn thumbnail_image(&self, obj: &TrackedObjectState, ext: &str) -> Option<SnapshotImage> {
+        self.snapshot_image(obj, ext, false, false, true, Some(175), None)
     }
 
-    pub fn get_object_clean_webp(&self, obj: &TrackedObjectState) -> Option<Vec<u8>> {
-        self.get_object_img_bytes(
-            obj,
-            "webp",
-            false,
-            false,
-            false,
-            None,
-            Some(self.config.snapshots.quality),
-        )
-        .map(|(b, _)| b)
+    pub fn clean_image(&self, obj: &TrackedObjectState) -> Option<SnapshotImage> {
+        let quality = Some(self.config.snapshots.quality);
+        self.snapshot_image(obj, "webp", false, false, false, None, quality)
     }
 
-    pub fn write_snapshot_to_disk(&self, obj: &TrackedObjectState) {
+    fn snapshot_file(&self, obj: &TrackedObjectState) -> Option<SnapshotFile> {
         if self.config.is_replay {
-            return;
+            return None;
         }
-        let Some(webp) = self.get_object_clean_webp(obj) else {
-            return;
-        };
-        let path = self
-            .config
-            .clips_dir
-            .join(format!("{}-{}-clean.webp", self.name, obj.id));
-        if let Err(e) = atomic_write_file(&path, &webp) {
-            warning!("Failed writing clean snapshot {}: {e}", path.display());
-        }
+        let name = format!("{}-{}-clean.webp", self.name, obj.id);
+        Some(SnapshotFile {
+            path: self.config.clips_dir.join(name),
+            image: Some(self.clean_image(obj)?),
+        })
     }
 
-    pub fn write_thumbnail_to_disk(&self, obj: &TrackedObjectState) {
+    fn thumbnail_file(&self, obj: &TrackedObjectState) -> Option<SnapshotFile> {
         if self.name.is_empty() || self.config.is_replay {
-            return;
+            return None;
         }
-        let Some(thumb) = self.get_object_thumbnail(obj, "webp") else {
-            return;
-        };
-        let path = self
-            .config
-            .thumb_dir
-            .join(&self.name)
-            .join(format!("{}.webp", obj.id));
-        if let Err(e) = atomic_write_file(&path, &thumb) {
-            warning!("Failed writing thumbnail {}: {e}", path.display());
-        }
+        let dir = self.config.thumb_dir.join(&self.name);
+        Some(SnapshotFile {
+            path: dir.join(format!("{}.webp", obj.id)),
+            image: self.thumbnail_image(obj, "webp"),
+        })
     }
 
     pub fn get_current_frame(&self, draw_options: &DrawOptions) -> Image {

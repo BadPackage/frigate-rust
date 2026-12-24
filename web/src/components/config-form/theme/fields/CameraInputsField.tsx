@@ -5,7 +5,7 @@ import type {
   UiSchema,
 } from "@rjsf/utils";
 import { toFieldPathId } from "@rjsf/utils";
-import { cloneDeep, isEqual } from "lodash";
+import { isEqual } from "@/utils/isEqual";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { applySchemaDefaults } from "@/lib/config-schema";
@@ -214,7 +214,7 @@ export function CameraInputsField(props: FieldProps) {
 
   const handleFieldValueChange = useCallback(
     (index: number, fieldName: string, nextValue: unknown) => {
-      const nextInputs = cloneDeep(inputs);
+      const nextInputs = structuredClone(inputs);
       const item =
         (nextInputs[index] as Record<string, unknown> | undefined) ??
         ({} as Record<string, unknown>);
@@ -231,7 +231,7 @@ export function CameraInputsField(props: FieldProps) {
   // input_args never race on a stale snapshot of inputs.
   const handleFieldValuesChange = useCallback(
     (index: number, partial: Record<string, unknown>) => {
-      const nextInputs = cloneDeep(inputs);
+      const nextInputs = structuredClone(inputs);
       const item =
         (nextInputs[index] as Record<string, unknown> | undefined) ??
         ({} as Record<string, unknown>);

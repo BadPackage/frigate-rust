@@ -2,6 +2,7 @@
 //! StateCoordinator (dedicated thread owning ZMQ proxy_pub/proxy_sub/comms_req,
 //! CameraActivityManager, and event_metadata/* handling).
 
+use super::draw::blank_thumbnail_bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use super::activity::CameraActivityManager;
 use super::camera_state::{CameraState, CameraStateOutputs};
 use super::config::{CameraStateConfig, DrawOptions};
+use super::identity::FaceReading;
 use super::ptz_math::{PtzAction, PtzRuntimeStatus};
 use crate::track::BoxI;
 use crate::track::image::Image;
@@ -100,16 +102,22 @@ impl StateRegistry {
         quality: Option<u8>,
     ) -> Option<(String, Vec<u8>, f64)> {
         for (cam_name, state) in self.all() {
-            let guard = state.lock().unwrap();
-            if let Some(obj) = guard.tracked_objects.get(event_id) {
+            let image = {
+                let guard = state.lock().unwrap();
+                let Some(obj) = guard.tracked_objects.get(event_id) else {
+                    continue;
+                };
                 let ts = timestamp.unwrap_or(guard.config.snapshots.timestamp);
                 let bb = bounding_box.unwrap_or(guard.config.snapshots.bounding_box);
                 let cr = crop.unwrap_or(guard.config.snapshots.crop);
                 let h = height.or(guard.config.snapshots.height);
                 let q = quality.or(Some(guard.config.snapshots.quality));
-                if let Some((bytes, ft)) = guard.get_object_img_bytes(obj, ext, ts, bb, cr, h, q) {
-                    return Some((cam_name, bytes, ft));
-                }
+                guard.snapshot_image(obj, ext, ts, bb, cr, h, q)
+            };
+            if let Some(image) = image
+                && let Some(bytes) = image.render()
+            {
+                return Some((cam_name, bytes, image.frame_time));
             }
         }
         None
@@ -117,9 +125,16 @@ impl StateRegistry {
 
     pub fn event_thumbnail(&self, event_id: &str, ext: &str) -> Option<(String, Vec<u8>)> {
         for (cam_name, state) in self.all() {
-            let guard = state.lock().unwrap();
-            if let Some(obj) = guard.tracked_objects.get(event_id)
-                && let Some(bytes) = guard.get_object_thumbnail(obj, ext)
+            let image = {
+                let guard = state.lock().unwrap();
+                let Some(obj) = guard.tracked_objects.get(event_id) else {
+                    continue;
+                };
+                guard.thumbnail_image(obj, ext)
+            };
+            if let Some(bytes) = image
+                .and_then(|image| image.render())
+                .or_else(|| blank_thumbnail_bytes(ext))
             {
                 return Some((cam_name, bytes));
             }
@@ -129,10 +144,12 @@ impl StateRegistry {
 
     pub fn event_clean_webp(&self, event_id: &str) -> Option<(String, Vec<u8>)> {
         for (cam_name, state) in self.all() {
-            let guard = state.lock().unwrap();
-            if let Some(obj) = guard.tracked_objects.get(event_id)
-                && let Some(bytes) = guard.get_object_clean_webp(obj)
-            {
+            let image = {
+                let guard = state.lock().unwrap();
+                let obj = guard.tracked_objects.get(event_id);
+                obj.and_then(|obj| guard.clean_image(obj))
+            };
+            if let Some(bytes) = image.and_then(|image| image.render()) {
                 return Some((cam_name, bytes));
             }
         }
@@ -160,6 +177,18 @@ impl StateRegistry {
             .map(|o| o.to_json_value())
             .collect();
         Some((ft, objs))
+    }
+
+    pub fn people(&self, camera: &str) -> Option<(f64, Vec<Value>, Vec<Value>)> {
+        let state = self.get(camera)?;
+        let guard = state.lock().unwrap();
+        Some(guard.people())
+    }
+
+    pub fn read_face(&self, event_id: &str, reading: &FaceReading) -> bool {
+        self.all()
+            .iter()
+            .any(|(_, state)| state.lock().unwrap().read_face(event_id, reading.clone()))
     }
 
     pub fn update_sub_label(&self, event_id: &str, sub_label: Option<String>, score: Option<f64>) {
@@ -460,6 +489,16 @@ fn dispatch_outputs(
     outputs: CameraStateOutputs,
     ptz_actions: Vec<PtzAction>,
 ) {
+    // an ended event's files are read as soon as its end is known
+    for file in &outputs.files {
+        file.write();
+    }
+
+    for (id, name) in &outputs.name_changes {
+        let (name, score) = name.clone().unzip();
+        ipc.publish_proxy("event_metadata/sub_label", &json!([id, name, score]));
+    }
+
     for evt in &outputs.event_updates {
         ipc.publish_proxy(
             "event/update",
@@ -506,13 +545,18 @@ fn dispatch_outputs(
     }
 
     for snap in &outputs.mqtt_snapshots {
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&snap.jpg_bytes);
-        batch.push(json!({
-            "topic": snap.topic,
-            "payload": b64,
-            "retain": true,
-            "binary": true,
-        }));
+        let Some(jpg) = snap.image.render() else {
+            continue;
+        };
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&jpg);
+        for topic in &snap.topics {
+            batch.push(json!({
+                "topic": topic,
+                "payload": b64,
+                "retain": true,
+                "binary": true,
+            }));
+        }
     }
 
     if let Some(motion_state) = outputs.mqtt_motion {
@@ -582,6 +626,15 @@ fn handle_event_metadata(
                 let sub_label = arr[1].as_str().map(ToString::to_string);
                 let score = arr[2].as_f64();
                 registry.update_sub_label(event_id, sub_label, score);
+            }
+        }
+        "face" => {
+            if arr.len() >= 2
+                && let Some(event_id) = arr[0].as_str()
+                && let Ok(reading) = serde_json::from_value(arr[1].clone())
+                && registry.read_face(event_id, &reading)
+            {
+                ipc.publish_proxy("event_metadata/sub_label", &json!([event_id, null, null]));
             }
         }
         "attribute" => {

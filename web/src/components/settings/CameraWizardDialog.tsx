@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import { useCallback, useState, useEffect, useReducer } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import Step1NameCamera from "@/components/settings/wizard/Step1NameCamera";
 import Step2ProbeOrSnapshot from "@/components/settings/wizard/Step2ProbeOrSnapshot";
 import Step3StreamConfig from "@/components/settings/wizard/Step3StreamConfig";
@@ -264,7 +264,7 @@ export default function CameraWizardDialog({
         update_topic: `config/cameras/${finalCameraName}/add`,
       };
 
-      axios
+      apiClient
         .put("config/set", requestBody)
         .then((response) => {
           if (response.status === 200) {
@@ -312,13 +312,13 @@ export default function CameraWizardDialog({
                   config_data: restreamConfigData,
                 };
 
-                axios
+                apiClient
                   .put("config/set", restreamRequestBody)
                   .then(() => {
                     // also update the running stream server for immediate effect
                     const updatePromises = Object.entries(go2rtcStreams).map(
                       ([streamName, urls]) =>
-                        axios.put(
+                        apiClient.put(
                           `restream/streams/${streamName}?src=${encodeURIComponent(urls[0])}`,
                         ),
                     );
