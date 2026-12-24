@@ -416,6 +416,45 @@ impl CameraStateConfig {
     }
 }
 
+/// A box in relative `[x, y, width, height]` coordinates.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedBox {
+    #[serde(rename = "box")]
+    pub area: [f64; 4],
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub score: Option<f64>,
+    /// Red, green and blue.
+    #[serde(default)]
+    pub color: Option<[u8; 3]>,
+}
+
+/// The clean snapshot of an ended event and what to draw on it. Options left
+/// out come from the camera's snapshot config.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedSnapshot {
+    pub path: std::path::PathBuf,
+    pub camera: String,
+    pub label: String,
+    pub frame_time: f64,
+    pub timestamp: Option<bool>,
+    pub bounding_box: Option<bool>,
+    pub crop: Option<bool>,
+    pub height: Option<u32>,
+    pub quality: Option<u8>,
+    #[serde(rename = "box")]
+    pub area: Option<[f64; 4]>,
+    pub score: Option<f64>,
+    pub pixels: Option<i64>,
+    #[serde(default)]
+    pub attributes: Vec<SavedBox>,
+    #[serde(default)]
+    pub overlays: Vec<SavedBox>,
+    #[serde(default)]
+    pub estimated_speed: f64,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct DrawOptions {
     #[serde(default)]

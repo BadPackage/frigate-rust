@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::auth::{random_hex, require_full_camera_access, require_role};
-use super::state::{ApiState, json_error, json_ok};
+use super::state::{ApiState, json_error, json_ok, unavailable};
 
 pub fn router() -> Router<ApiState> {
     Router::new()
@@ -447,13 +447,14 @@ async fn rename_face(
 
 #[derive(Deserialize)]
 struct LprReprocessQuery {
+    #[allow(dead_code)]
     event_id: String,
 }
 
 async fn reprocess_plate(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    Query(q): Query<LprReprocessQuery>,
+    Query(_): Query<LprReprocessQuery>,
 ) -> Response {
     let cfg = state.cfg();
     if let Err(resp) = require_role(&headers, &cfg, &["admin"]) {
@@ -462,34 +463,7 @@ async fn reprocess_plate(
     if !cfg.lpr_enabled {
         return json_error(StatusCode::BAD_REQUEST, "LPR is not enabled.");
     }
-    let db = match state.db() {
-        Ok(d) => d,
-        Err(r) => return r,
-    };
-    let exists = db
-        .query(|conn| {
-            conn.query_row(
-                "SELECT 1 FROM event WHERE id = ?1",
-                params![q.event_id],
-                |_| Ok(true),
-            )
-            .ok()
-            .map_or(Ok(false), Ok)
-        })
-        .unwrap_or(false);
-    if !exists {
-        return json_error(StatusCode::NOT_FOUND, "Event not found");
-    }
-
-    let emb = state.embeddings.clone();
-    let eid = q.event_id;
-    match tokio::task::spawn_blocking(move || emb.request("reprocess_plate", json!(eid))).await {
-        Ok(Ok(val)) => Json(val).into_response(),
-        _ => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to reprocess plate",
-        ),
-    }
+    unavailable("Reprocessing license plates")
 }
 
 async fn reindex_embeddings(State(state): State<ApiState>, headers: HeaderMap) -> Response {
@@ -1078,9 +1052,7 @@ async fn generate_state_examples(
     if !is_safe_segment(&body.model_name) {
         return json_error(StatusCode::BAD_REQUEST, "Invalid model name");
     }
-    let train_dir = cfg.clips_dir.join(&body.model_name).join("train");
-    let _ = std::fs::create_dir_all(&train_dir);
-    json_ok("State classification example generation queued.")
+    unavailable("Generating state classification examples")
 }
 
 #[derive(Deserialize)]

@@ -8,6 +8,7 @@ pub mod log;
 pub mod api;
 pub mod audio_activity;
 pub mod bookkeeping;
+pub mod camera_cleanup;
 pub mod config;
 pub mod db;
 pub mod dispatcher;

@@ -62,6 +62,15 @@ impl ProfileManager {
         &self.base_cameras
     }
 
+    /// `config` without the active profile's overrides.
+    pub fn base_config(&self, config: &FrigateConfig) -> FrigateConfig {
+        FrigateConfig {
+            cameras: self.base_cameras.clone(),
+            active_profile: None,
+            ..config.clone()
+        }
+    }
+
     pub fn active_profile(&self) -> Option<&str> {
         self.persisted.active.as_deref()
     }
@@ -70,7 +79,10 @@ impl ProfileManager {
     pub fn restore_persisted(&mut self, config: &mut FrigateConfig) {
         if let Some(name) = self.persisted.active.clone() {
             if config.profiles.contains_key(&name) {
-                let _ = self.apply_to_config(config, Some(&name));
+                if self.apply_to_config(config, Some(&name)).is_err() {
+                    config.cameras = self.base_cameras.clone();
+                    config.active_profile = None;
+                }
             } else {
                 self.persisted.active = None;
                 config.active_profile = None;
@@ -155,6 +167,7 @@ impl ProfileManager {
 
             *cam_cfg = serde_json::from_value(cam_val)
                 .map_err(|e| format!("Failed applying profile {pname} to {cam_name}: {e}"))?;
+            cam_cfg.normalize();
         }
 
         Ok(())

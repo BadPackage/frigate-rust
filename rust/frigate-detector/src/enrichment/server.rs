@@ -316,6 +316,18 @@ fn dispatch(
                 Vec::new(),
             ),
         },
+        Request::StateRenderSnapshot(snapshot) => {
+            let image = registry.state.render_saved_snapshot(&snapshot);
+            (
+                ResponseHeader::StateEventBinary {
+                    ok: true,
+                    found: image.is_some(),
+                    bytes: image.as_ref().map_or(0, Vec::len),
+                    camera: Some(snapshot.camera),
+                },
+                image.unwrap_or_default(),
+            )
+        }
         Request::StateEventThumbnail { event_id, ext } => {
             match registry.state.event_thumbnail(&event_id, &ext) {
                 Some((camera, data)) => {

@@ -14,7 +14,7 @@ use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 
-use super::config::{CameraStateConfig, DrawOptions, TimestampStyleConfig};
+use super::config::{CameraStateConfig, DrawOptions, SavedSnapshot, TimestampStyleConfig};
 use super::tracked_object::TrackedObjectState;
 use crate::track::BoxI;
 use crate::track::camera::Attribute;
@@ -555,6 +555,78 @@ pub fn render_snapshot_bytes(
     }
 
     encode_bgr_image(&img, ext, quality).ok()
+}
+
+pub fn render_saved_snapshot(
+    decoded: image::DynamicImage,
+    saved: &SavedSnapshot,
+    cfg: &CameraStateConfig,
+) -> Option<Vec<u8>> {
+    let mut data = decoded.into_rgb8();
+    let (w, h) = data.dimensions();
+    for pixel in data.pixels_mut() {
+        pixel.0.reverse();
+    }
+    let mut img = Image::new(w as usize, h as usize, 3);
+    img.data = data.into_raw();
+
+    let absolute = |[x, y, bw, bh]: [f64; 4]| -> BoxI {
+        let (w, h) = (f64::from(w), f64::from(h));
+        [x * w, y * h, (x + bw) * w, (y + bh) * h].map(|v| v as i64)
+    };
+    let options = &cfg.snapshots;
+    let bounding_box = saved.bounding_box.unwrap_or(options.bounding_box);
+    let color = cfg.color_for(&saved.label);
+    if bounding_box {
+        for overlay in &saved.overlays {
+            let b = absolute(overlay.area);
+            let color = overlay.color.map_or([0, 0, 255], |[r, g, b]| [b, g, r]);
+            let info = format_snapshot_label(overlay.score, None, Some(b), 0.0);
+            draw_box_with_label(
+                &mut img,
+                b[0],
+                b[1],
+                b[2],
+                b[3],
+                &saved.label,
+                &info,
+                2,
+                color,
+            );
+        }
+    }
+    let attributes: Vec<Attribute> = saved
+        .attributes
+        .iter()
+        .map(|a| Attribute {
+            label: a.label.clone().unwrap_or_else(|| "attribute".to_string()),
+            score: a.score.unwrap_or(0.0),
+            bbox: absolute(a.area),
+        })
+        .collect();
+    let bbox = saved.area.map(absolute);
+    let crop_box = bbox.or(match saved.overlays.as_slice() {
+        [only] => Some(absolute(only.area)),
+        _ => None,
+    });
+    render_snapshot_bytes(
+        img,
+        saved.frame_time,
+        "jpg",
+        saved.timestamp.unwrap_or(options.timestamp),
+        bounding_box && bbox.is_some(),
+        saved.crop.unwrap_or(options.crop),
+        saved.height.or(options.height),
+        saved.quality.or(Some(options.quality)),
+        &saved.label,
+        crop_box,
+        saved.score,
+        saved.pixels,
+        &attributes,
+        color,
+        Some(&cfg.timestamp_style),
+        saved.estimated_speed,
+    )
 }
 
 pub fn blank_thumbnail_bytes(ext: &str) -> Option<Vec<u8>> {

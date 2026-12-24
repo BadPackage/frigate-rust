@@ -1,6 +1,7 @@
+use frigate_core::config::shared_config;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock, mpsc};
+use std::sync::mpsc;
 
 use frigate_core::bookkeeping::BookkeepingManager;
 use frigate_core::bookkeeping::events::EventProcessor;
@@ -160,7 +161,7 @@ fn event_and_timeline_rows_match_python_golden_fixture() {
     cam.model_type = expected_ev0["model_type"].as_str().map(String::from);
     cam.detector_type = expected_ev0["detector_type"].as_str().map(String::from);
     cfg.cameras.insert("front".to_string(), cam);
-    let cfg_arc = Arc::new(RwLock::new(cfg));
+    let cfg_arc = shared_config(cfg);
 
     let (tx, rx) = mpsc::channel();
     let mut ev_proc = EventProcessor::new(cfg_arc.clone(), db.clone(), tx);
@@ -286,7 +287,7 @@ fn bookkeeping_ipc_lifecycle_and_detector_trigger_write_routing() {
     cam.record.enabled = true;
     cfg.cameras.insert("front".to_string(), cam);
 
-    let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
+    let shared_cfg = shared_config(cfg.clone());
     let disp = CoreDispatcher::new(shared_cfg.clone());
     let bk = BookkeepingManager::new(shared_cfg, disp.clone());
     let mut server =

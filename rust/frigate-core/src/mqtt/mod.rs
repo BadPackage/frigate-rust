@@ -3,10 +3,11 @@
 
 pub mod packet;
 
+use crate::config::SharedConfig;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -206,7 +207,7 @@ pub struct MqttHandle {
 
 impl MqttHandle {
     pub fn spawn(
-        config: Arc<RwLock<CoreConfig>>,
+        config: SharedConfig,
         is_command: CommandFilter,
         on_message: MessageCallback,
         on_suback: SubAckCallback,
@@ -398,7 +399,7 @@ impl PendingRetained {
 }
 
 async fn run_worker(
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     mut rx: mpsc::UnboundedReceiver<WorkerCmd>,
     is_command: CommandFilter,
     on_message: MessageCallback,
@@ -782,6 +783,7 @@ async fn wait_or_buffer(
 mod tests {
     use super::*;
     use crate::config::CameraCoreConfig;
+    use crate::config::shared_config;
     use crate::mqtt::packet::read_packet;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -881,7 +883,7 @@ mod tests {
         let sub_clone = subacked.clone();
 
         let handle = MqttHandle::spawn(
-            Arc::new(RwLock::new(cfg)),
+            shared_config(cfg),
             Arc::new(|t| t.ends_with("/set")),
             Arc::new(move |t, p| {
                 recv_clone.lock().unwrap().push((t, p));

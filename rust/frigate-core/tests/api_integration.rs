@@ -1,7 +1,7 @@
+use frigate_core::config::shared_config;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
 
 use frigate_core::api::auth::hash_password;
 use frigate_core::api::{ApiState, build_router};
@@ -50,7 +50,7 @@ async fn spawn_test_api(mut cfg: CoreConfig) -> (String, ApiState, TempDir) {
     std::fs::create_dir_all(&cfg.record_dir).unwrap();
     std::fs::create_dir_all(&cfg.export_dir).unwrap();
 
-    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let shared_cfg = shared_config(cfg);
     let dispatcher = CoreDispatcher::new(shared_cfg.clone());
     let bookkeeping = BookkeepingManager::new(shared_cfg.clone(), dispatcher.clone());
     bookkeeping.ensure_db(false).expect("db init");
@@ -350,8 +350,14 @@ cameras:
         assert_eq!(r.status().as_u16(), 200);
         let admin_cfg: Value =
             serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap();
-        assert_eq!(admin_cfg["mqtt"]["password"], json!("**********"));
-        assert_eq!(admin_cfg["proxy"]["auth_secret"], json!("**********"));
+        assert_eq!(
+            admin_cfg["mqtt"]["password"],
+            json!("__FRIGATE_SAVED_CREDENTIAL__")
+        );
+        assert_eq!(
+            admin_cfg["proxy"]["auth_secret"],
+            json!("__FRIGATE_SAVED_CREDENTIAL__")
+        );
         assert!(admin_cfg.get("go2rtc").is_some());
 
         let mut r = agent

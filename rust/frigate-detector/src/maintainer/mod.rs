@@ -443,7 +443,7 @@ fn handle_embeddings_request(
             Some(json!({"success": ok}))
         }
         "transcribe_audio" => Some(audio.handle_request(data)),
-        "reprocess_plate" => Some(json!({"success": true})),
+        "reprocess_plate" => Some(json!({"success": false, "message": "Not available"})),
         "clear_face_classifier" | "recognize_face" | "register_face" | "reprocess_face" => {
             face.handle_request(topic, data)
         }

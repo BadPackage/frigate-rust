@@ -1,8 +1,9 @@
 pub mod crypto;
 pub mod validate;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use crate::config::SharedConfig;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -34,14 +35,14 @@ struct CooldownState {
 }
 
 pub struct WebPushHandle {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     state: Arc<Mutex<CooldownState>>,
     tx: mpsc::UnboundedSender<PushJob>,
 }
 
 impl WebPushHandle {
     pub fn spawn(
-        config: Arc<RwLock<CoreConfig>>,
+        config: SharedConfig,
         publish_cb: PublishCallback,
         expired_cb: ExpiredSubCallback,
     ) -> Arc<Self> {
@@ -143,27 +144,24 @@ impl WebPushHandle {
         }
     }
 
-    fn check_cooldown(&self, camera: &str, global_cd: f64, cam_cd: f64) -> bool {
+    fn cooling_down(&self, camera: &str, cfg: &CoreConfig) -> bool {
+        let st = self.state.lock().unwrap();
+        let within = |last: Option<&Instant>, cooldown: f64| {
+            last.is_some_and(|t| t.elapsed().as_secs_f64() < cooldown)
+        };
+        let camera_cooldown = cfg
+            .cameras
+            .get(camera)
+            .map_or(0.0, |c| c.notifications_cooldown);
+        within(st.global_last.as_ref(), cfg.notifications.cooldown)
+            || within(st.camera_last.get(camera), camera_cooldown)
+    }
+
+    fn mark_notified(&self, camera: &str) {
         let now = Instant::now();
         let mut st = self.state.lock().unwrap();
-        if global_cd > 0.0
-            && st
-                .global_last
-                .is_some_and(|t| now.duration_since(t).as_secs_f64() < global_cd)
-        {
-            return false;
-        }
-        if cam_cd > 0.0
-            && st
-                .camera_last
-                .get(camera)
-                .is_some_and(|t| now.duration_since(*t).as_secs_f64() < cam_cd)
-        {
-            return false;
-        }
         st.global_last = Some(now);
         st.camera_last.insert(camera.to_string(), now);
-        true
     }
 
     fn enqueue_for_camera(&self, camera: Option<&str>, body: Value, ttl: u32) {
@@ -218,35 +216,18 @@ impl WebPushHandle {
             return;
         }
 
-        let msg_type = data.get("type").and_then(Value::as_str).unwrap_or("");
-        if msg_type == "update" {
-            let before_objs = data
-                .get("before")
-                .and_then(|b| b.get("data"))
-                .and_then(|d| d.get("objects"));
-            let after_objs = after.get("data").and_then(|d| d.get("objects"));
-            let before_zones = data
-                .get("before")
-                .and_then(|b| b.get("data"))
-                .and_then(|d| d.get("zones"));
-            let after_zones = after.get("data").and_then(|d| d.get("zones"));
-            if before_objs == after_objs && before_zones == after_zones {
-                return;
-            }
-        }
-
-        if msg_type == "new"
-            && !self.check_cooldown(
-                camera,
-                cfg.notifications.cooldown,
-                cam_cfg.notifications_cooldown,
-            )
-        {
+        if self.cooling_down(camera, &cfg) {
             return;
         }
 
+        let msg_type = data.get("type").and_then(Value::as_str).unwrap_or("");
+        if msg_type == "update" && !is_notable_update(&data["before"], after) {
+            return;
+        }
+        self.mark_notified(camera);
+
         let review_id = after.get("id").and_then(Value::as_str).unwrap_or("");
-        let ended = msg_type == "end" || after.get("end_time").is_some_and(|v| !v.is_null());
+        let ended = matches!(msg_type, "end" | "genai");
         let direct_url = if ended {
             format!("/review?id={review_id}")
         } else {
@@ -258,53 +239,40 @@ impl WebPushHandle {
             cfg.notifications.ttl_seconds
         };
 
-        let friendly = cam_cfg.friendly_name.as_deref().unwrap_or(camera);
-        let mut title = format!("Alert on {friendly}");
-        let mut message = String::new();
-
-        if msg_type == "genai"
-            && let Some(meta) = after.get("data").and_then(|d| d.get("metadata"))
-        {
-            let threat = meta
-                .get("potential_threat_level")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let prefix = match threat {
-                1 => "Needs Review: ",
-                2 => "Security Concern: ",
-                _ => "",
-            };
-            if let Some(t) = meta.get("title").and_then(Value::as_str) {
-                title = format!("{prefix}{t}");
+        let friendly = cam_cfg
+            .friendly_name
+            .clone()
+            .unwrap_or_else(|| readable(camera));
+        let info = &after["data"];
+        let mut message = format!("Detected on {friendly}");
+        let title = match info["metadata"]["title"].as_str() {
+            Some(title) if msg_type == "genai" => {
+                if let Some(summary) = info["metadata"]["shortSummary"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                {
+                    message = summary.to_string();
+                }
+                match info["metadata"]["potential_threat_level"].as_i64() {
+                    Some(1) => format!("Needs Review: {title}"),
+                    Some(2) => format!("Security Concern: {title}"),
+                    _ => title.to_string(),
+                }
             }
-            if let Some(s) = meta.get("shortSummary").and_then(Value::as_str) {
-                message = s.to_string();
-            }
-        }
-
-        if message.is_empty() {
-            let objs: Vec<String> = after
-                .get("data")
-                .and_then(|d| d.get("objects"))
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.replace("-verified", ""))
-                        .collect()
-                })
-                .unwrap_or_default();
-            message = if objs.is_empty() {
-                format!("Activity detected on {friendly}")
-            } else {
-                format!("{} detected on {friendly}", objs.join(", "))
-            };
-        }
-
-        let thumb = after
-            .get("thumb_path")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+            _ => detection_title(info, msg_type == "end", |zone| {
+                cfg.full_config_json
+                    .as_ref()
+                    .and_then(|c| c["cameras"][camera]["zones"][zone]["friendly_name"].as_str())
+                    .map_or_else(|| readable(zone), String::from)
+            }),
+        };
+        // The web server serves the media folder from its root.
+        let thumb = after["thumb_path"].as_str().unwrap_or("");
+        let thumb = cfg
+            .clips_dir
+            .parent()
+            .and_then(|media| thumb.strip_prefix(media.to_str()?))
+            .unwrap_or(thumb);
         let body = json!({
             "title": title,
             "message": message,
@@ -342,13 +310,10 @@ impl WebPushHandle {
         if !trig_cfg.actions.iter().any(|a| a == "notification") {
             return;
         }
-        if !self.check_cooldown(
-            camera,
-            cfg.notifications.cooldown,
-            cam_cfg.notifications_cooldown,
-        ) {
+        if self.cooling_down(camera, &cfg) {
             return;
         }
+        self.mark_notified(camera);
 
         let display_name = trig_cfg.friendly_name.as_deref().unwrap_or(trigger_name);
         let cam_display = cam_cfg.friendly_name.as_deref().unwrap_or(camera);
@@ -380,7 +345,7 @@ impl WebPushHandle {
         let cam_display = cam_cfg.friendly_name.as_deref().unwrap_or(camera);
         let raw_msg = data
             .get("message")
-            .or_else(|| data.get("reason"))
+            .or_else(|| data.get("reasoning"))
             .and_then(Value::as_str)
             .unwrap_or("Monitoring alert");
         let message: String = raw_msg.chars().take(200).collect();
@@ -413,9 +378,55 @@ impl WebPushHandle {
     }
 }
 
+/// Whether an update is worth another notification: it became an alert, or its
+/// objects or zones grew.
+fn is_notable_update(before: &Value, after: &Value) -> bool {
+    let count = |review: &Value, key: &str| review["data"][key].as_array().map_or(0, Vec::len);
+    before["severity"] != after["severity"]
+        || ["objects", "zones"]
+            .iter()
+            .any(|key| count(before, key) != count(after, key))
+}
+
+fn detection_title(info: &Value, ended: bool, zone_name: impl Fn(&str) -> String) -> String {
+    let names = |key: &str| {
+        info[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+    };
+    let objects: BTreeSet<&str> = names("objects")
+        .filter(|o| !o.contains("-verified"))
+        .chain(names("sub_labels"))
+        .chain(names("audio"))
+        .collect();
+    let objects: Vec<&str> = objects.into_iter().collect();
+    let was = if ended { " was" } else { "" };
+    let mut title = format!("{}{was} detected", readable(&objects.join(", ")));
+    let zones: Vec<String> = names("zones").map(zone_name).collect();
+    if !zones.is_empty() {
+        title.push_str(&format!(" in {}", zones.join(", ")));
+    }
+    title
+}
+
+/// `front_door` as `Front Door`.
+fn readable(name: &str) -> String {
+    let mut start = true;
+    name.chars()
+        .map(|c| {
+            let c = if c == '_' { ' ' } else { c };
+            let out = if start { c.to_ascii_uppercase() } else { c };
+            start = c == ' ';
+            out
+        })
+        .collect()
+}
+
 fn run_sender_loop(
     mut rx: mpsc::UnboundedReceiver<PushJob>,
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     vapid_slot: Arc<Mutex<Option<VapidKey>>>,
     expired_cb: ExpiredSubCallback,
 ) {
@@ -490,4 +501,42 @@ fn unix_now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_notify_when_the_severity_or_contents_change() {
+        let review = |severity: &str, objects: &[&str]| json!({"severity": severity, "data": {"objects": objects, "zones": []}});
+        let person = review("alert", &["person"]);
+        assert!(!is_notable_update(&person, &person));
+        assert!(is_notable_update(
+            &review("detection", &["person"]),
+            &person
+        ));
+        assert!(is_notable_update(
+            &person,
+            &review("alert", &["person", "car"])
+        ));
+    }
+
+    #[test]
+    fn titles_name_objects_and_zones() {
+        let info = json!({
+            "objects": ["person", "person-verified"],
+            "sub_labels": ["jane"],
+            "audio": [],
+            "zones": ["front_yard"],
+        });
+        assert_eq!(
+            detection_title(&info, false, readable),
+            "Jane, Person detected in Front Yard"
+        );
+        assert_eq!(
+            detection_title(&json!({"objects": ["car"]}), true, readable),
+            "Car was detected"
+        );
+    }
 }

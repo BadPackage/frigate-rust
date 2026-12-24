@@ -1,5 +1,5 @@
+use frigate_core::config::shared_config;
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use frigate_core::config::{CameraCoreConfig, CoreConfig, ToggleConfig};
@@ -28,7 +28,7 @@ fn core_ipc_server_round_trips_all_ops() {
     cfg.cameras
         .insert("front".to_string(), CameraCoreConfig::default());
 
-    let dispatcher = CoreDispatcher::new(Arc::new(RwLock::new(cfg)));
+    let dispatcher = CoreDispatcher::new(shared_config(cfg));
     let mut server = CoreIpcServer::start(ep.clone(), dispatcher.clone()).unwrap();
 
     let ctx = zmq::Context::new();
@@ -94,7 +94,7 @@ async fn live_ws_server_enforces_origin_and_camera_scoping_and_forwards_commands
     cfg.cameras
         .insert("back".to_string(), CameraCoreConfig::default());
 
-    let dispatcher = CoreDispatcher::new(Arc::new(RwLock::new(cfg)));
+    let dispatcher = CoreDispatcher::new(shared_config(cfg));
     dispatcher.start_transports();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

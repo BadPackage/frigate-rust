@@ -1,10 +1,11 @@
+use crate::config::SharedConfig;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::pbkdf2;
@@ -57,6 +58,7 @@ pub const EXEMPT_PATHS: &[&str] = &[
     "/events",
     "/event_ids",
     "/labels",
+    "/jobs/export",
     "/sub_labels",
     "/categorized_object_names",
     "/recognized_license_plates",
@@ -536,19 +538,48 @@ pub struct UserSession {
 }
 
 /// Authentication state shared across all HTTP handlers.
+/// Failed logins grouped into bursts, one notice per burst. The username comes
+/// from the request, so the bursts of unknown users are limited.
+#[derive(Default)]
+struct FailedLogins {
+    /// Start and last attempt of each user's open burst.
+    bursts: HashMap<String, (i64, f64)>,
+}
+
+impl FailedLogins {
+    const GAP: f64 = 300.0;
+    const MAX_OPEN: usize = 100;
+
+    /// The start of the burst this attempt belongs to, or `None` when it is
+    /// only logged.
+    fn record(&mut self, user: &str, now: f64, known: bool) -> Option<i64> {
+        self.bursts.retain(|_, (_, last)| now - *last < Self::GAP);
+        if !known && !self.bursts.contains_key(user) && self.bursts.len() >= Self::MAX_OPEN {
+            return None;
+        }
+        let burst = self
+            .bursts
+            .entry(user.to_string())
+            .or_insert((now as i64, now));
+        burst.1 = now;
+        Some(burst.0)
+    }
+}
+
 pub struct AuthState {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     jwt_key: RwLock<Option<Vec<u8>>>,
     user_sessions: RwLock<HashMap<String, UserSession>>,
     trusted_proxies: RwLock<Vec<IpNetwork>>,
     rate_limiter: Mutex<SlidingRateLimiter>,
     first_load_seen: Mutex<HashMap<String, Instant>>,
+    failed_logins: Mutex<FailedLogins>,
     admin_first_time_login: RwLock<bool>,
     internal_port: RwLock<u16>,
 }
 
 impl AuthState {
-    pub fn new(config: Arc<RwLock<CoreConfig>>) -> Self {
+    pub fn new(config: SharedConfig) -> Self {
         let (internal_port, first_time, proxies, rate_limit) = config
             .read()
             .map(|c| {
@@ -575,6 +606,7 @@ impl AuthState {
             trusted_proxies: RwLock::new(proxies),
             rate_limiter: Mutex::new(rl),
             first_load_seen: Mutex::new(HashMap::new()),
+            failed_logins: Mutex::default(),
             admin_first_time_login: RwLock::new(first_time),
             internal_port: RwLock::new(internal_port),
         }
@@ -1028,20 +1060,27 @@ pub fn require_restream_access(
 }
 
 /// Resolve effective role from proxy headers when `auth.enabled == false`.
+/// "none" means access is denied.
 pub fn resolve_role(
     headers: &HeaderMap,
     proxy: &ProxyConfig,
     valid_roles: &HashSet<String>,
 ) -> String {
-    let Some(role_header) = proxy.header_map_role.as_deref().filter(|s| !s.is_empty()) else {
-        return proxy.default_role.clone();
+    let find_role = |matches: &dyn Fn(&str) -> bool| {
+        let mut found: Vec<&String> = valid_roles.iter().filter(|r| matches(r)).collect();
+        found.sort_by_key(|r| (r.as_str() != "admin", r.as_str()));
+        found.first().map(|r| r.to_string())
     };
-    let Some(raw) = headers
-        .get(role_header.to_ascii_lowercase().as_str())
+    let default_role = find_role(&|r| r.eq_ignore_ascii_case(&proxy.default_role))
+        .unwrap_or_else(|| "none".to_string());
+
+    let raw = proxy
+        .header_map_role
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(|name| headers.get(name.to_ascii_lowercase().as_str()))
         .and_then(|v| v.to_str().ok())
-    else {
-        return proxy.default_role.clone();
-    };
+        .unwrap_or_default();
     let sep = if proxy.separator.is_empty() {
         ","
     } else {
@@ -1052,35 +1091,26 @@ pub fn resolve_role(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-
-    if !proxy.header_map_role_map.is_empty() {
-        // Admin takes precedence when mapped
-        if let Some(admin_vals) = proxy.header_map_role_map.get("admin")
-            && incoming.iter().any(|v| admin_vals.iter().any(|m| m == v))
-        {
-            return "admin".to_string();
-        }
-        for (target_role, mapped_values) in &proxy.header_map_role_map {
-            if valid_roles.contains(target_role)
-                && incoming
-                    .iter()
-                    .any(|v| mapped_values.iter().any(|m| m == v))
-            {
-                return target_role.clone();
-            }
-        }
-        return proxy.default_role.clone();
+    if incoming.is_empty() {
+        return default_role;
     }
 
-    if incoming.contains(&"admin") {
-        return "admin".to_string();
+    if proxy.header_map_role_map.is_empty() {
+        return find_role(&|r| incoming.iter().any(|v| v.eq_ignore_ascii_case(r)))
+            .unwrap_or(default_role);
     }
-    for v in incoming {
-        if valid_roles.contains(v) {
-            return v.to_string();
-        }
+
+    let mapped: Vec<&String> = proxy
+        .header_map_role_map
+        .iter()
+        .filter(|(_, groups)| groups.iter().any(|g| incoming.contains(&g.as_str())))
+        .map(|(role, _)| role)
+        .collect();
+    if mapped.is_empty() {
+        return default_role;
     }
-    proxy.default_role.clone()
+    find_role(&|r| mapped.iter().any(|m| m.eq_ignore_ascii_case(r)))
+        .unwrap_or_else(|| "none".to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1366,30 +1396,23 @@ fn deny_response_for_restream(
     if !is_restream {
         return None;
     }
-    let src = query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .find(|(k, _)| *k == "src")
-        .map(|(_, v)| percent_decode_str(v).decode_utf8_lossy().into_owned())
-        .unwrap_or_default();
-
-    if src.is_empty() {
-        return None;
-    }
-    if !is_known_restream(&src, cfg) {
+    let sources: Vec<String> = url::form_urlencoded::parse(query.as_bytes())
+        .filter(|(k, _)| k == "src")
+        .map(|(_, v)| v.into_owned())
+        .collect();
+    if sources.iter().any(|src| !is_known_restream(src, cfg)) {
         return Some(StatusCode::FORBIDDEN);
     }
 
-    if let Some(r) = role
-        && is_role_restricted(r, cfg)
-    {
-        let allowed: HashSet<String> = get_allowed_cameras(r, cfg).into_iter().collect();
-        let owners = stream_owner_cameras(&src, cfg);
-        if owners.is_empty() || !owners.iter().any(|c| allowed.contains(c)) {
-            return Some(StatusCode::FORBIDDEN);
-        }
-    }
-    None
+    let role = role.filter(|r| is_role_restricted(r, cfg))?;
+    let allowed: HashSet<String> = get_allowed_cameras(role, cfg).into_iter().collect();
+    let permitted = !sources.is_empty()
+        && sources.iter().all(|src| {
+            stream_owner_cameras(src, cfg)
+                .iter()
+                .any(|c| allowed.contains(c))
+        });
+    (!permitted).then_some(StatusCode::FORBIDDEN)
 }
 
 fn deny_response_for_jsmpeg(
@@ -1986,6 +2009,7 @@ async fn login(
     let valid_roles: HashSet<String> = configured_roles(&cfg).into_keys().collect();
     let iterations = cfg.auth.hash_iterations;
     let password = body.password.clone();
+    let known_user = user_row.is_some();
 
     let auth_ok = tokio::task::spawn_blocking(move || match user_row {
         Some((username, role, pw_hash)) => {
@@ -2015,14 +2039,22 @@ async fn login(
         let addr = get_remote_addr(&headers, "127.0.0.1", &proxies);
         let safe_user: String = body.user.chars().take(64).collect();
         warning!("Login failed for user '{safe_user}' from {addr}");
-        state.notices.raise_notice(
-            &format!("failed_login:{safe_user}"),
-            "failed_login",
-            "warning",
-            None,
-            &format!("Failed login attempt for '{safe_user}' from {addr}"),
-            Some(&json!({ "username": safe_user, "ip": addr })),
-        );
+        let burst = state
+            .auth
+            .failed_logins
+            .lock()
+            .ok()
+            .and_then(|mut f| f.record(&safe_user, super::state::now_ts(), known_user));
+        if let Some(start) = burst {
+            state.notices.raise_notice(
+                &format!("failed_login:{safe_user}:{start}"),
+                "failed_login",
+                "warning",
+                None,
+                &format!("Failed login attempt for '{safe_user}' from {addr}"),
+                Some(&json!({ "user": safe_user, "ip": addr })),
+            );
+        }
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "message": "Login failed" })),
@@ -2473,5 +2505,18 @@ mod tests {
 
         let (res3, _) = resolve_media_uri("/clips/faces/alice/1.webp", &cfg, None);
         assert_eq!(res3, MediaAuthResolution::AdminOnly);
+    }
+
+    #[test]
+    fn made_up_usernames_cannot_open_endless_bursts() {
+        let mut logins = FailedLogins::default();
+        assert_eq!(logins.record("a", 10.0, false), Some(10));
+        assert_eq!(logins.record("a", 200.0, false), Some(10));
+        for i in 1..FailedLogins::MAX_OPEN {
+            assert!(logins.record(&format!("user{i}"), 200.0, false).is_some());
+        }
+        assert_eq!(logins.record("one more", 200.0, false), None);
+        assert_eq!(logins.record("admin", 200.0, true), Some(200));
+        assert_eq!(logins.record("a", 600.0, false), Some(600));
     }
 }

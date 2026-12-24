@@ -112,7 +112,16 @@ fn handle_topic(
             }
         }
         "genai_embed" => return json!([]),
-        "genai_transcribe" | "ptz_autotrack_actions" => return Value::Null,
+        "genai_transcribe" => return Value::Null,
+        "ptz_autotrack_actions" => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                crate::warning!(
+                    "PTZ autotracking is not available yet, so the camera will not move"
+                )
+            });
+            return Value::Null;
+        }
         _ => disp.publish(topic, data.clone(), false, false, false),
     }
     Value::Null
@@ -389,7 +398,7 @@ fn handle_request(
                         }
                     }
                     "active_profile" => {
-                        disp.config.write().unwrap().active_profile =
+                        Arc::make_mut(&mut disp.config.write().unwrap()).active_profile =
                             val.as_str().map(ToString::to_string);
                     }
                     _ => {}

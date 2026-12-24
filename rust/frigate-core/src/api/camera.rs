@@ -179,11 +179,6 @@ struct StreamPutQuery {
     src: String,
 }
 
-fn is_restricted_source(src: &str) -> bool {
-    let lc = src.trim().to_ascii_lowercase();
-    lc.starts_with("exec:") || lc.starts_with("echo:") || lc.contains("ffmpeg:")
-}
-
 async fn restream_stream_put(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -194,7 +189,7 @@ async fn restream_stream_put(
     if let Err(resp) = require_role(&headers, &cfg, &["admin"]) {
         return resp;
     }
-    if is_restricted_source(&q.src) {
+    if frigate_config::env::is_restricted_api_source(&q.src) {
         return json_error(StatusCode::BAD_REQUEST, "Restricted stream source");
     }
     let name_enc = utf8_percent_encode(&stream_name, NON_ALPHANUMERIC).to_string();
@@ -736,46 +731,45 @@ async fn delete_camera(
             Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
         };
 
-    let mut counts = Map::new();
-    if let Ok(db) = state.db() {
-        let _ = db.query(|conn| {
-            let ev = conn.execute("DELETE FROM event WHERE camera = ?1", [&camera_name])?;
-            let rec = conn.execute("DELETE FROM recordings WHERE camera = ?1", [&camera_name])?;
-            let rev = conn.execute(
-                "DELETE FROM reviewsegment WHERE camera = ?1",
-                [&camera_name],
-            )?;
-            let prev = conn.execute("DELETE FROM previews WHERE camera = ?1", [&camera_name])?;
-            let tl = conn.execute("DELETE FROM timeline WHERE camera = ?1", [&camera_name])?;
-            let reg = conn.execute("DELETE FROM regions WHERE camera = ?1", [&camera_name])?;
-            counts.insert("events".to_string(), json!(ev));
-            counts.insert("recordings".to_string(), json!(rec));
-            counts.insert("review_segments".to_string(), json!(rev));
-            counts.insert("previews".to_string(), json!(prev));
-            counts.insert("timeline".to_string(), json!(tl));
-            counts.insert("regions".to_string(), json!(reg));
-            if q.delete_exports {
-                let exp = conn.execute("DELETE FROM export WHERE camera = ?1", [&camera_name])?;
-                counts.insert("exports".to_string(), json!(exp));
-            }
-            Ok(())
-        });
-    }
-
     state
         .dispatcher
         .runtime_state
         .read()
         .unwrap()
         .clear_camera(&camera_name);
+    // workers stop using the camera before its files go
     state.swap_frigate_config(updated);
 
-    Json(json!({
-        "success": true,
-        "message": format!("Camera '{camera_name}' deleted."),
-        "cleanup": Value::Object(counts),
-    }))
-    .into_response()
+    let cleanup_state = state.clone();
+    let name = camera_name.clone();
+    let cleanup = tokio::task::spawn_blocking(move || {
+        let db = cleanup_state.db().ok();
+        crate::camera_cleanup::cleanup_camera(
+            db.as_ref(),
+            &cleanup_state.cfg(),
+            &name,
+            q.delete_exports,
+        )
+    })
+    .await;
+    match cleanup {
+        Ok(cleanup) => {
+            let message = if cleanup.complete {
+                format!("Camera '{camera_name}' deleted.")
+            } else {
+                format!(
+                    "Camera '{camera_name}' deleted, but some of its data could not be removed. Check the logs."
+                )
+            };
+            Json(json!({
+                "success": true,
+                "message": message,
+                "cleanup": cleanup.counts,
+            }))
+            .into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 #[derive(Deserialize)]

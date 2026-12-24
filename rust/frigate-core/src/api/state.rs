@@ -1,5 +1,5 @@
+use crate::config::SharedConfig;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,7 +10,9 @@ use frigate_config::{FrigateConfig, ProfileManager};
 use serde_json::{Value, json};
 
 use crate::bookkeeping::BookkeepingManager;
-use crate::config::{CoreConfig, PushSubscription, PushSubscriptionKeys, UserPushInfo};
+use crate::config::{
+    CoreConfig, PushSubscription, PushSubscriptionKeys, UserPushInfo, edit_config,
+};
 use crate::db::CoreDb;
 use crate::dispatcher::CoreDispatcher;
 use crate::genai::GenAiManager;
@@ -54,14 +56,14 @@ pub struct DebugReplaySession {
 #[derive(Clone)]
 pub struct EmbeddingsZmqClient {
     endpoint: Arc<RwLock<String>>,
-    in_flight: Arc<AtomicBool>,
+    turn: Arc<Mutex<()>>,
 }
 
 impl EmbeddingsZmqClient {
     pub fn new(endpoint: String) -> Self {
         Self {
             endpoint: Arc::new(RwLock::new(endpoint)),
-            in_flight: Arc::new(AtomicBool::new(false)),
+            turn: Arc::default(),
         }
     }
 
@@ -72,21 +74,14 @@ impl EmbeddingsZmqClient {
     }
 
     pub fn request(&self, topic: &str, data: Value) -> Result<Value, String> {
-        if self
-            .in_flight
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err("embeddings request already in flight".to_string());
-        }
-
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         let endpoint = self
             .endpoint
             .read()
             .map(|e| e.clone())
             .unwrap_or_else(|_| "ipc:///tmp/cache/embeddings".to_string());
 
-        let result = (|| {
+        (|| {
             let ctx = zmq::Context::new();
             let sock = ctx
                 .socket(zmq::REQ)
@@ -103,17 +98,14 @@ impl EmbeddingsZmqClient {
             let reply = sock.recv_string(0).map_err(|e| format!("zmq recv: {e}"))?;
             let text = reply.map_err(|_| "non-utf8 embeddings reply".to_string())?;
             serde_json::from_str::<Value>(&text).map_err(|e| format!("json parse: {e}"))
-        })();
-
-        self.in_flight.store(false, Ordering::Release);
-        result
+        })()
     }
 }
 
 /// Shared state passed to every Axum HTTP handler in `frigate-core`.
 #[derive(Clone)]
 pub struct ApiState {
-    pub config: Arc<RwLock<CoreConfig>>,
+    pub config: SharedConfig,
     pub full_config: Arc<RwLock<FrigateConfig>>,
     pub profile_manager: Arc<Mutex<ProfileManager>>,
     pub dispatcher: Arc<CoreDispatcher>,
@@ -134,7 +126,7 @@ pub struct ApiState {
 
 impl ApiState {
     pub fn new(
-        config: Arc<RwLock<CoreConfig>>,
+        config: SharedConfig,
         dispatcher: Arc<CoreDispatcher>,
         bookkeeping: Arc<BookkeepingManager>,
     ) -> Self {
@@ -153,15 +145,22 @@ impl ApiState {
         let notices = Arc::new(NoticeRegistry::new(bookkeeping.clone()));
         let genai = GenAiManager::new(BTreeMap::new());
         let onvif = OnvifController::new(BTreeMap::new());
-        let exports = Arc::new(ExportJobManager::new(config.clone(), bookkeeping.clone()));
+        let full_config = Arc::new(RwLock::new(full_cfg));
+        let exports = Arc::new(ExportJobManager::new(
+            config.clone(),
+            full_config.clone(),
+            bookkeeping.clone(),
+            dispatcher.clone(),
+        ));
         let motion_search = Arc::new(MotionSearchManager::new(
             config.clone(),
             bookkeeping.clone(),
+            dispatcher.clone(),
         ));
 
         Self {
             config,
-            full_config: Arc::new(RwLock::new(full_cfg)),
+            full_config,
             profile_manager,
             dispatcher,
             bookkeeping,
@@ -238,9 +237,7 @@ impl ApiState {
             })
             .unwrap_or_default();
 
-        if let Ok(mut guard) = self.config.write() {
-            guard.notifications.users = loaded;
-        }
+        edit_config(&self.config, |c| c.notifications.users = loaded);
     }
 
     /// Apply a live MQTT/WS camera command onto `full_config` and push the
@@ -276,7 +273,10 @@ impl ApiState {
             } else {
                 match key {
                     "enabled" => cam.enabled = val.as_bool().unwrap_or(cam.enabled),
-                    "detect" => cam.detect.enabled = val.as_bool().unwrap_or(cam.detect.enabled),
+                    "detect" => {
+                        cam.detect.enabled = val.as_bool().unwrap_or(cam.detect.enabled);
+                        cam.motion.enabled |= cam.detect.enabled;
+                    }
                     "snapshots" => {
                         cam.snapshots.enabled = val.as_bool().unwrap_or(cam.snapshots.enabled)
                     }
@@ -346,9 +346,8 @@ impl ApiState {
             fc.clone()
         };
 
-        if let Ok(mut cfg) = self.config.write() {
-            cfg.full_config_json = serde_json::to_value(&updated_full).ok();
-        }
+        let json = serde_json::to_value(&updated_full).ok();
+        edit_config(&self.config, |c| c.full_config_json = json);
         if let Ok(guard) = self.supervision.read()
             && let Some(ref sup) = *guard
         {
@@ -358,10 +357,62 @@ impl ApiState {
         }
     }
 
-    /// Propagate a new configuration to the running services.
-    pub fn swap_frigate_config(&self, new_cfg: FrigateConfig) {
-        let config_dir = self.cfg().config_dir;
-        let new_core = core_config_from_frigate(&new_cfg, &config_dir);
+    /// The configuration as saved, without the active profile or live toggles.
+    pub fn base_config(&self) -> FrigateConfig {
+        let full = self
+            .full_config
+            .read()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        match self.profile_manager.lock() {
+            Ok(pm) => pm.base_config(&full),
+            Err(_) => full,
+        }
+    }
+
+    /// Switch to a profile, or to none. Live toggles belong to the settings
+    /// below them, so they are dropped.
+    pub fn activate_profile(&self, name: Option<&str>) -> Result<Option<String>, String> {
+        let base = self.base_config();
+        let mut effective = base.clone();
+        self.profile_manager
+            .lock()
+            .map_err(|_| "profile lock poisoned".to_string())?
+            .activate(&mut effective, name)?;
+        self.dispatcher.runtime_state.read().unwrap().clear_all();
+        self.swap_frigate_config(base);
+        Ok(effective.active_profile)
+    }
+
+    /// Propagate a freshly parsed configuration to the running services, with
+    /// the active profile and the live camera toggles applied on top.
+    pub fn swap_frigate_config(&self, base: FrigateConfig) {
+        let config_dir = self.cfg().config_dir.clone();
+        let mut new_cfg = base.clone();
+        if !base.safe_mode
+            && let Ok(mut pm) = self.profile_manager.lock()
+        {
+            pm.snapshot_base(&base);
+            pm.restore_persisted(&mut new_cfg);
+        }
+        let mut new_core = core_config_from_frigate(&new_cfg, &config_dir);
+        if new_cfg.active_profile.is_some() {
+            crate::supervision::copy_config_flags(
+                &core_config_from_frigate(&base, &config_dir),
+                &mut new_core,
+            );
+        }
+        let toggles =
+            crate::runtime_state::RuntimeStatePersistence::new(new_core.runtime_state_path.clone())
+                .load();
+        if !base.safe_mode && !toggles.is_empty() {
+            crate::supervision::apply_runtime_state_to_configs(
+                &mut new_cfg,
+                &mut new_core,
+                &toggles,
+            );
+        }
+
         let onvif_map: BTreeMap<_, _> = new_cfg
             .cameras
             .iter()
@@ -369,12 +420,11 @@ impl ApiState {
             .collect();
         self.genai.update_providers(new_cfg.genai.clone());
         self.onvif.update_configs(onvif_map);
-        if let Ok(mut pm) = self.profile_manager.lock() {
-            pm.snapshot_base(&new_cfg);
-        }
-        if let Ok(mut fc) = self.full_config.write() {
-            *fc = new_cfg.clone();
-        }
+        let old_cfg = self
+            .full_config
+            .write()
+            .map(|mut fc| std::mem::replace(&mut *fc, new_cfg.clone()))
+            .unwrap_or_default();
         self.dispatcher.update_config(new_core);
         self.reload_notification_users();
         self.on_config_updated();
@@ -384,7 +434,7 @@ impl ApiState {
         {
             let core = self.cfg();
             let db = self.bookkeeping.db();
-            sup.sync_all_cameras(&new_cfg, &core, db.as_ref(), false);
+            sup.sync_config(&old_cfg, &new_cfg, &core, db.as_ref());
         }
     }
 
@@ -418,9 +468,17 @@ impl ApiState {
         })
     }
 
-    pub fn cfg(&self) -> CoreConfig {
+    pub fn cfg(&self) -> Arc<CoreConfig> {
         self.config.read().map(|c| c.clone()).unwrap_or_default()
     }
+}
+
+/// For features the Rust runtime does not have yet.
+pub fn unavailable(feature: &str) -> Response {
+    json_error(
+        StatusCode::NOT_IMPLEMENTED,
+        format!("{feature} is not available in this version."),
+    )
 }
 
 pub fn now_ts() -> f64 {

@@ -11,7 +11,7 @@ use p256::pkcs8::DecodePrivateKey;
 use rusqlite::params;
 use serde_json::{Value, json};
 
-use crate::config::{PushSubscription, PushSubscriptionKeys, UserPushInfo};
+use crate::config::{PushSubscription, PushSubscriptionKeys, UserPushInfo, edit_config};
 use crate::webpush::validate::validate_push_endpoint;
 
 use super::auth::require_authenticated;
@@ -166,15 +166,13 @@ async fn register_notifications(
         })
         .collect();
 
-    if let Ok(mut guard) = state.config.write() {
-        guard.notifications.users.insert(
-            username,
-            UserPushInfo {
-                role,
-                tokens: parsed_subs,
-            },
-        );
-    }
+    let info = UserPushInfo {
+        role,
+        tokens: parsed_subs,
+    };
+    edit_config(&state.config, |c| {
+        c.notifications.users.insert(username, info)
+    });
 
     json_ok("Successfully saved token.")
 }

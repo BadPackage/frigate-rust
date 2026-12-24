@@ -336,9 +336,16 @@ fn parse_key_line(line: &str) -> Option<ParsedKeyLine> {
     })
 }
 
+fn is_sequence_item(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed == "-" || trimmed.starts_with("- ")
+}
+
 /// Find the exclusive end line of a block starting at `start_line` with `key_indent`.
 /// Does not swallow trailing blank/comment lines that belong to following siblings.
+/// The items of a list may sit at the same indent as its key.
 fn find_block_end(lines: &[String], start_line: usize, key_indent: usize) -> usize {
+    let owns_items = !is_sequence_item(&lines[start_line]);
     let mut end = start_line + 1;
     let mut last_content = start_line + 1;
     while end < lines.len() {
@@ -347,7 +354,9 @@ fn find_block_end(lines: &[String], start_line: usize, key_indent: usize) -> usi
             end += 1;
             continue;
         }
-        if line_indent(line) <= key_indent {
+        let indent = line_indent(line);
+        if indent < key_indent || (indent == key_indent && !(owns_items && is_sequence_item(line)))
+        {
             break;
         }
         end += 1;
@@ -827,7 +836,7 @@ pub fn patch_yaml_text(
     Ok(out)
 }
 
-/// Reject newly added restricted restream sources (`exec:`, `echo:`, `ffmpeg:`)
+/// Reject newly added restricted restream sources (such as `exec:`)
 /// when comparing `old_yaml` against `new_yaml`.
 pub fn check_restricted_restream(old_raw: &str, new_raw: &str) -> Result<(), String> {
     let old_val: Value = serde_saphyr::from_str(old_raw).unwrap_or(Value::Null);
@@ -863,10 +872,9 @@ pub fn check_restricted_restream(old_raw: &str, new_raw: &str) -> Result<(), Str
     for (name, srcs) in new_sources {
         let old_set = old_sources.get(&name);
         for s in srcs {
-            let lc = s.trim().to_ascii_lowercase();
-            let restricted =
-                lc.starts_with("exec:") || lc.starts_with("echo:") || lc.contains("ffmpeg:");
-            if restricted && !old_set.is_some_and(|os| os.iter().any(|x| x == &s)) {
+            if crate::env::is_restricted_api_source(&s)
+                && !old_set.is_some_and(|os| os.iter().any(|x| x == &s))
+            {
                 return Err(format!(
                     "Restricted restream source is not allowed via API in stream '{name}'"
                 ));
@@ -966,6 +974,51 @@ mod tests {
         assert_eq!(
             doc["cameras"]["front"]["detect"]["fps"],
             serde_json::json!(10)
+        );
+    }
+
+    #[test]
+    fn lists_at_the_indent_of_their_key_are_replaced_whole() {
+        let original = "\
+cameras:
+  yard:
+    ffmpeg:
+      inputs:
+      - path: rtsp://a/1
+        roles:
+        - detect
+        - record
+      # keep
+      hwaccel_args: []
+    detect:
+      fps: 5
+models:
+- devices:
+  - cpu
+version: 1
+";
+        let updates = BTreeMap::from([
+            (
+                "cameras.yard.ffmpeg.inputs".to_string(),
+                serde_json::json!([{"path": "rtsp://b/2", "roles": ["detect"]}]),
+            ),
+            ("models".to_string(), Value::String(String::new())),
+        ]);
+        let patched = patch_yaml_text(original, &[], &updates).unwrap();
+        assert!(patched.contains("# keep"));
+        let doc: Value = serde_saphyr::from_str(&patched).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "cameras": {"yard": {
+                    "ffmpeg": {
+                        "inputs": [{"path": "rtsp://b/2", "roles": ["detect"]}],
+                        "hwaccel_args": [],
+                    },
+                    "detect": {"fps": 5},
+                }},
+                "version": 1,
+            })
         );
     }
 

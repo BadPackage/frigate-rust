@@ -3,16 +3,19 @@
 //! publishes `"stats"` to MQTT/WebSocket every `mqtt.stats_interval` seconds.
 //! `StatsStore` keeps the samples and long-term averages across restarts.
 
+use crate::config::SharedConfig;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+
+use frigate_config::credentials::mask_credentials;
 
 use crate::bookkeeping::stats_store::{RAW, StatsStore, Tier};
 use crate::bookkeeping::storage::StorageMaintainer;
@@ -66,7 +69,7 @@ struct CameraWindows {
 }
 
 pub struct StatsEmitter {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     dispatcher: Arc<CoreDispatcher>,
     storage: Arc<StorageMaintainer>,
     store: Option<StatsStore>,
@@ -76,7 +79,7 @@ pub struct StatsEmitter {
 
 impl StatsEmitter {
     pub fn new(
-        config: Arc<RwLock<CoreConfig>>,
+        config: SharedConfig,
         dispatcher: Arc<CoreDispatcher>,
         storage: Arc<StorageMaintainer>,
     ) -> Arc<Self> {
@@ -898,7 +901,7 @@ fn collect_proc_stats(inner: &mut StatsInner) -> (Map<String, Value>, Option<Val
                 "cpu_average": avg_cpu.to_string(),
                 "mem": mem_str,
                 "rss_mib": rss_kb.map(|kb| round1(kb / 1024.0)),
-                "cmdline": redact_credentials(&cmdline),
+                "cmdline": mask_credentials(&cmdline),
             }),
         );
     }
@@ -971,28 +974,6 @@ fn read_cgroup_mem_limit_kb() -> Option<f64> {
     }
     let bytes: f64 = trimmed.parse().ok()?;
     Some(bytes / 1024.0)
-}
-
-fn redact_credentials(cmdline: &str) -> String {
-    // Replace user:pass@ in URLs inside cmdline
-    let mut out = String::with_capacity(cmdline.len());
-    let mut rest = cmdline;
-    while let Some(scheme_pos) = rest.find("://") {
-        let prefix_end = scheme_pos + 3;
-        out.push_str(&rest[..prefix_end]);
-        rest = &rest[prefix_end..];
-        let token_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let token = &rest[..token_end];
-        if let Some(at_pos) = token.find('@') {
-            out.push_str("*:*@");
-            out.push_str(&token[at_pos + 1..]);
-        } else {
-            out.push_str(token);
-        }
-        rest = &rest[token_end..];
-    }
-    out.push_str(rest);
-    out
 }
 
 fn collect_gpu_stats(cfg: &CoreConfig, inner: &mut StatsInner) -> Map<String, Value> {
@@ -1149,7 +1130,7 @@ mod tests {
     #[test]
     fn redacts_rtsp_credentials_in_cmdline() {
         assert_eq!(
-            redact_credentials("ffmpeg -i rtsp://user:secret@10.0.0.5/stream1 -f mp4"),
+            mask_credentials("ffmpeg -i rtsp://user:secret@10.0.0.5/stream1 -f mp4"),
             "ffmpeg -i rtsp://*:*@10.0.0.5/stream1 -f mp4"
         );
     }

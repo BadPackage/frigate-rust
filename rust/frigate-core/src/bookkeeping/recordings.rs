@@ -3,18 +3,19 @@
 //! stats and 16x16 motion heatmaps, enforces `main`/`sub` retention, chains
 //! segment start times, and inserts `recordings` rows.
 
+use crate::config::SharedConfig;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{CameraCoreConfig, CoreConfig};
+use crate::config::CameraCoreConfig;
 use crate::db::{CoreDb, generate_frigate_id, now_unix_f64};
 use crate::guard::StopSignal;
 
@@ -393,7 +394,7 @@ struct ProbeResult {
 }
 
 pub struct RecordingMaintainer {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     db: CoreDb,
     reports: Arc<SegmentReportStore>,
     object_info: HashMap<String, VecDeque<ObjectFrameInfo>>,
@@ -405,11 +406,7 @@ pub struct RecordingMaintainer {
 }
 
 impl RecordingMaintainer {
-    pub fn new(
-        config: Arc<RwLock<CoreConfig>>,
-        db: CoreDb,
-        reports: Arc<SegmentReportStore>,
-    ) -> Self {
+    pub fn new(config: SharedConfig, db: CoreDb, reports: Arc<SegmentReportStore>) -> Self {
         Self {
             config,
             db,
@@ -674,7 +671,12 @@ impl RecordingMaintainer {
         for (cam, min_ts) in &min_start_per_camera {
             if let Some(cam_cfg) = cfg.cameras.get(cam) {
                 let cutoff = *min_ts - cam_cfg.record_retention.event_post_capture();
-                reviews_by_cam.insert(cam.clone(), self.query_reviews(cam, cutoff));
+                match self.query_reviews(cam, cutoff) {
+                    Ok(reviews) => {
+                        reviews_by_cam.insert(cam.clone(), reviews);
+                    }
+                    Err(e) => crate::error!("Failed reading reviews for {cam}: {e}"),
+                }
             }
         }
 
@@ -729,7 +731,9 @@ impl RecordingMaintainer {
                 continue;
             }
 
-            let reviews = reviews_by_cam.get(&cam).map(Vec::as_slice).unwrap_or(&[]);
+            let Some(reviews) = reviews_by_cam.get(&cam) else {
+                continue;
+            };
 
             for (i, (filename_ts, cache_path, basename)) in segments.into_iter().enumerate() {
                 let overflowing = i < overflow;
@@ -779,6 +783,11 @@ impl RecordingMaintainer {
                             heatmap,
                         ) {
                             rows_to_insert.push(row);
+                        } else if overflowing && cache_path.exists() {
+                            crate::error!(
+                                "Dropping recording segment {basename} because it could not be stored and the cache is full"
+                            );
+                            self.drop_segment(&cache_path);
                         }
                     }
                     RetentionDecision::DiscardNow => {
@@ -802,25 +811,25 @@ impl RecordingMaintainer {
         }
     }
 
-    fn query_reviews(&self, camera: &str, min_end_time: f64) -> Vec<ReviewWindow> {
+    fn query_reviews(
+        &self,
+        camera: &str,
+        min_end_time: f64,
+    ) -> rusqlite::Result<Vec<ReviewWindow>> {
         let conn = self.db.lock();
-        let Ok(mut stmt) = conn.prepare(
+        conn.prepare(
             "SELECT start_time, end_time, severity FROM reviewsegment
              WHERE camera = ?1 AND (end_time IS NULL OR end_time >= ?2)
              ORDER BY start_time ASC",
-        ) else {
-            return Vec::new();
-        };
-        let Ok(rows) = stmt.query_map(params![camera, min_end_time], |r| {
+        )?
+        .query_map(params![camera, min_end_time], |r| {
             Ok(ReviewWindow {
                 start_time: r.get(0)?,
                 end_time: r.get(1)?,
                 severity: r.get(2)?,
             })
-        }) else {
-            return Vec::new();
-        };
-        rows.flatten().collect()
+        })?
+        .collect()
     }
 
     fn resolve_segment_meta(
@@ -1211,6 +1220,11 @@ impl RecordingMaintainer {
                     crate::ownership::chown_to_runtime(&dest);
                 }
                 _ => {
+                    crate::error!(
+                        "Unable to convert {} to {}",
+                        cache_path.display(),
+                        dest.display()
+                    );
                     let _ = fs::remove_file(&dest);
                     return None;
                 }
@@ -1340,6 +1354,7 @@ mod tests {
         assert!(guard.order.is_empty());
     }
     use super::*;
+    use crate::config::{CoreConfig, shared_config};
 
     #[test]
     fn parses_main_and_sub_cache_filenames() {
@@ -1409,7 +1424,7 @@ mod tests {
             keyframes: Some(vec![0]),
         });
 
-        let mut maint = RecordingMaintainer::new(Arc::new(RwLock::new(cfg)), db.clone(), reports);
+        let mut maint = RecordingMaintainer::new(shared_config(cfg), db.clone(), reports);
         maint.ingest_detection(
             "detection/video",
             &json!(["front", "", 1_776_438_005.0, [], [[10, 10, 20, 20]], []]),
@@ -1473,7 +1488,7 @@ mod tests {
             );
         }
 
-        let mut maint = RecordingMaintainer::new(Arc::new(RwLock::new(cfg)), db.clone(), reports);
+        let mut maint = RecordingMaintainer::new(shared_config(cfg), db.clone(), reports);
         maint.move_files(false);
 
         let left = fs::read_dir(&cache).unwrap().count();

@@ -2,10 +2,10 @@
 //! `sub`), and `previews` rows and files, prunes stale temp clips/previews,
 //! removes empty directories, and checkpoints large SQLite WAL files.
 
+use crate::config::SharedConfig;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
 use rusqlite::params;
@@ -59,12 +59,12 @@ struct ReviewSpan {
 }
 
 pub struct RecordingCleanup {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     db: CoreDb,
 }
 
 impl RecordingCleanup {
-    pub fn new(config: Arc<RwLock<CoreConfig>>, db: CoreDb) -> Self {
+    pub fn new(config: SharedConfig, db: CoreDb) -> Self {
         Self { config, db }
     }
 
@@ -148,25 +148,12 @@ impl RecordingCleanup {
             let sub_mot_expire = now - ret.sub.motion_days.max(ret.sub.continuous_days) * 86_400.0;
 
             let max_cont = cont_expire.max(sub_cont_expire);
-            let reviews: Vec<ReviewSpan> = {
-                let conn = self.db.lock();
-                conn.prepare(
-                    "SELECT start_time, end_time, severity FROM reviewsegment
-                     WHERE camera = ?1 AND start_time < ?2
-                     ORDER BY start_time ASC",
-                )
-                .and_then(|mut s| {
-                    Ok(s.query_map(params![cam_name, max_cont], |r| {
-                        Ok(ReviewSpan {
-                            start_time: r.get(0)?,
-                            end_time: r.get(1)?,
-                            severity: r.get(2)?,
-                        })
-                    })?
-                    .flatten()
-                    .collect())
-                })
-                .unwrap_or_default()
+            let reviews = match self.load_reviews(cam_name, max_cont) {
+                Ok(reviews) => reviews,
+                Err(e) => {
+                    crate::error!("Skipping recording cleanup for {cam_name}: {e}");
+                    continue;
+                }
             };
 
             let main_kept = self.expire_camera_stream(
@@ -211,6 +198,23 @@ impl RecordingCleanup {
         }
 
         maybe_empty
+    }
+
+    fn load_reviews(&self, camera: &str, before: f64) -> rusqlite::Result<Vec<ReviewSpan>> {
+        let conn = self.db.lock();
+        conn.prepare(
+            "SELECT start_time, end_time, severity FROM reviewsegment
+             WHERE camera = ?1 AND start_time < ?2
+             ORDER BY start_time ASC",
+        )?
+        .query_map(params![camera, before], |r| {
+            Ok(ReviewSpan {
+                start_time: r.get(0)?,
+                end_time: r.get(1)?,
+                severity: r.get(2)?,
+            })
+        })?
+        .collect()
     }
 
     fn list_distinct_recording_cameras(&self) -> Vec<String> {
@@ -502,6 +506,7 @@ fn clean_old_files_recursive(root: &Path, prefix: &str, suffix: &str, max_age_s:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::shared_config;
 
     #[test]
     fn expires_recordings_respecting_overlapping_alert_review_and_previews() {
@@ -558,7 +563,7 @@ mod tests {
             .unwrap();
         }
 
-        let cleanup = RecordingCleanup::new(Arc::new(RwLock::new(cfg.clone())), db.clone());
+        let cleanup = RecordingCleanup::new(shared_config(cfg.clone()), db.clone());
         let empty = cleanup.expire_recordings(&cfg, now);
         remove_empty_directories(&cfg.record_dir, &empty);
 

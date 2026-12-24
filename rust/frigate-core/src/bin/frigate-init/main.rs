@@ -92,6 +92,11 @@ fn run() -> Result<u8> {
     }
     identity.control_owner()?;
     let config = frigate_config::config_dir_from_env();
+    let config_file = frigate_config::types::find_config_file(&config);
+    for (name, value) in frigate_config::env::exported_environment(&config_file) {
+        // SAFETY: no other thread exists yet
+        unsafe { std::env::set_var(name, value) };
+    }
     let mut settings = frigate_config::http_settings::build_http_settings(&config)?;
     if settings.as_object_mut().unwrap().remove("tls_enabled") == Some(true.into()) {
         let mounted = Path::new("/etc/letsencrypt/live/frigate");

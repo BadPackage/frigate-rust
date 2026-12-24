@@ -24,6 +24,7 @@ use tokio::io::AsyncReadExt;
 use super::app::resolve_timezone;
 use super::auth::{random_hex, require_authenticated, require_camera_access, require_role};
 use super::coverage::{Coverage, plan_clip};
+use super::preview::camera_preview_frames;
 use super::state::{ApiState, json_error, json_ok, now_ts};
 
 pub fn router() -> Router<ApiState> {
@@ -127,6 +128,20 @@ fn encode_image(
             Ok((buf.into_inner(), "image/webp"))
         }
         other => Err(format!("Unsupported image extension: {other}")),
+    }
+}
+
+/// Never enlarges, so a request cannot ask for an arbitrarily large image.
+fn shrink_to_height(img: DynamicImage, height: Option<u32>) -> DynamicImage {
+    let (width, full) = img.dimensions();
+    match height.filter(|h| (1..full).contains(h)) {
+        Some(h) => {
+            let w = (f64::from(width) * f64::from(h) / f64::from(full))
+                .round()
+                .max(1.0) as u32;
+            img.resize_exact(w, h, image::imageops::FilterType::Triangle)
+        }
+        None => img,
     }
 }
 
@@ -329,7 +344,7 @@ async fn vod_hour_local(
         day,
         hour,
         &camera_name,
-        "UTC",
+        jiff::tz::TimeZone::system(),
     )
 }
 
@@ -351,7 +366,7 @@ async fn vod_hour_tz(
         day,
         hour,
         &camera_name,
-        &tz_name.replace(',', "/"),
+        resolve_timezone(&tz_name.replace(',', "/")),
     )
 }
 
@@ -362,7 +377,7 @@ fn vod_hour_inner(
     day: i8,
     hour: i8,
     camera_name: &str,
-    tz_name: &str,
+    tz: jiff::tz::TimeZone,
 ) -> Response {
     let cfg = state.cfg();
     if let Err(resp) = require_camera_access(headers, &cfg, camera_name) {
@@ -374,7 +389,6 @@ fn vod_hour_inner(
     let (Ok(year), Ok(month)) = (y_s.parse::<i16>(), m_s.parse::<i8>()) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid year_month");
     };
-    let tz = resolve_timezone(tz_name);
     let Ok(dt) = jiff::civil::DateTime::new(year, month, day, hour, 0, 0, 0) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid date");
     };
@@ -511,13 +525,19 @@ fn event_snapshot_blocking(
     let found = db
         .query(|conn| {
             conn.query_row(
-                "SELECT camera, end_time, start_time FROM event WHERE id = ?1",
+                "SELECT camera, end_time, start_time, label, data, top_score
+                 FROM event WHERE id = ?1",
                 params![event_id],
                 |r| {
+                    let data: Option<String> = r.get(4)?;
+                    let data = data.and_then(|d| serde_json::from_str(&d).ok());
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, Option<f64>>(1)?,
                         r.get::<_, f64>(2)?,
+                        r.get::<_, String>(3)?,
+                        data.unwrap_or(Value::Null),
+                        r.get::<_, Option<f64>>(5)?,
                     ))
                 },
             )
@@ -527,7 +547,7 @@ fn event_snapshot_blocking(
         .ok()
         .flatten();
 
-    let Some((cam, end_time, start_time)) = found else {
+    let Some((cam, end_time, start_time, label, data, top_score)) = found else {
         return json_error(StatusCode::NOT_FOUND, "Event not found");
     };
     let cfg = state.cfg();
@@ -535,36 +555,61 @@ fn event_snapshot_blocking(
         return resp;
     }
 
-    let candidates = [
-        cfg.clips_dir.join(format!("{cam}-{event_id}.jpg")),
-        cfg.clips_dir.join(format!("{cam}-{event_id}-clean.webp")),
-        cfg.clips_dir.join(format!("{cam}-{event_id}-clean.png")),
-    ];
-    let raw = candidates.iter().find_map(|p| std::fs::read(p).ok());
+    let on = |flag: Option<u8>| flag.map(|v| v != 0);
+    let download = q.download.unwrap_or(false);
+    let cache_ctrl = if end_time.is_some() {
+        "private, max-age=31536000"
+    } else {
+        "no-store"
+    };
+    let clean = ["webp", "png"]
+        .map(|ext| cfg.clips_dir.join(format!("{cam}-{event_id}-clean.{ext}")))
+        .into_iter()
+        .find(|p| p.exists());
+    if let Some(path) = &clean {
+        let number = |keys: &[&str]| keys.iter().find_map(|k| data[*k].as_f64());
+        let frame_time = number(&["snapshot_frame_time", "frame_time"]).unwrap_or(start_time);
+        let request = json!({
+            "op": "state_render_snapshot",
+            "path": path,
+            "camera": cam,
+            "label": label,
+            "frame_time": frame_time,
+            "timestamp": on(q.timestamp),
+            "bounding_box": on(q.bbox),
+            "crop": on(q.crop),
+            "height": q.height,
+            "quality": q.quality,
+            "box": data["box"],
+            "score": number(&["score", "top_score"]).or(top_score),
+            "pixels": number(&["snapshot_area"]).map(|v| v as i64),
+            "attributes": boxes(&data["attributes"]),
+            "overlays": boxes(&data["draw"]["boxes"]),
+            "estimated_speed":
+                number(&["snapshot_estimated_speed", "average_estimated_speed"]).unwrap_or(0.0),
+        });
+        if let Some((jpeg, _)) = live_event_image(&request) {
+            return snapshot_response(jpeg, frame_time, cache_ctrl, event_id, download);
+        }
+    }
+    let raw = std::fs::read(cfg.clips_dir.join(format!("{cam}-{event_id}.jpg")))
+        .ok()
+        .or_else(|| std::fs::read(clean?).ok());
     let Some(bytes) = raw else {
         if end_time.is_none()
             && let Some((jpeg, reply)) = live_event_image(&json!({
                 "op": "state_event_snapshot",
                 "event_id": event_id,
                 "ext": "jpg",
-                "timestamp": q.timestamp.unwrap_or(0) != 0,
-                "bounding_box": q.bbox.unwrap_or(0) != 0,
-                "crop": q.crop.unwrap_or(0) != 0,
+                "timestamp": on(q.timestamp),
+                "bounding_box": on(q.bbox),
+                "crop": on(q.crop),
                 "height": q.height,
-                "quality": q.quality.unwrap_or(70),
+                "quality": q.quality,
             }))
         {
-            let frame_time = reply
-                .get("frame_time")
-                .and_then(Value::as_f64)
-                .unwrap_or(start_time);
-            return snapshot_response(
-                jpeg,
-                frame_time,
-                "no-store",
-                event_id,
-                q.download.unwrap_or(false),
-            );
+            let frame_time = reply["frame_time"].as_f64().unwrap_or(start_time);
+            return snapshot_response(jpeg, frame_time, "no-store", event_id, download);
         }
         return json_error(StatusCode::NOT_FOUND, "Snapshot not found");
     };
@@ -577,14 +622,8 @@ fn event_snapshot_blocking(
     });
     let jpeg_bytes = if q.height.is_some() || !bytes.starts_with(&[0xFF, 0xD8]) {
         match image::load_from_memory(&bytes) {
-            Ok(mut img) => {
-                if let Some(h) = q.height.filter(|h| *h > 0) {
-                    let (ow, oh) = img.dimensions();
-                    if oh > 0 {
-                        let nw = ((ow as f64) * (h as f64) / (oh as f64)).round().max(1.0) as u32;
-                        img = img.resize_exact(nw, h, image::imageops::FilterType::Triangle);
-                    }
-                }
+            Ok(img) => {
+                let img = shrink_to_height(img, q.height);
                 encode_image(&img, "jpg", quality)
                     .map(|(b, _)| b)
                     .unwrap_or(bytes)
@@ -595,18 +634,17 @@ fn event_snapshot_blocking(
         bytes
     };
 
-    let cache_ctrl = if end_time.is_some() {
-        "private, max-age=31536000"
-    } else {
-        "no-store"
-    };
-    snapshot_response(
-        jpeg_bytes,
-        start_time,
-        cache_ctrl,
-        event_id,
-        q.download.unwrap_or(false),
-    )
+    snapshot_response(jpeg_bytes, start_time, cache_ctrl, event_id, download)
+}
+
+/// Drops entries without a usable box, which would make the request invalid.
+fn boxes(list: &Value) -> Vec<Value> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| serde_json::from_value::<[f64; 4]>(b["box"].clone()).is_ok())
+        .cloned()
+        .collect()
 }
 
 #[derive(Deserialize, Default)]
@@ -964,7 +1002,7 @@ fn prepare_clip_playlist(
         ));
     }
 
-    Ok((playlist_path, cfg.ffmpeg_path))
+    Ok((playlist_path, cfg.ffmpeg_path.clone()))
 }
 
 async fn stream_clip_ffmpeg(
@@ -1173,6 +1211,53 @@ struct LatestFrameQuery {
     quality: u8,
     height: Option<u32>,
     store: Option<i64>,
+    #[serde(default)]
+    bbox: i64,
+    #[serde(default)]
+    timestamp: i64,
+    #[serde(default)]
+    zones: i64,
+    #[serde(default)]
+    mask: i64,
+    #[serde(default)]
+    motion: i64,
+    #[serde(default)]
+    paths: i64,
+    #[serde(default)]
+    regions: i64,
+}
+
+/// The current frame with debug overlays, which the detector draws.
+fn annotated_frame(camera: &str, q: &LatestFrameQuery) -> Option<DynamicImage> {
+    let options = [
+        ("bounding_boxes", q.bbox),
+        ("timestamp", q.timestamp),
+        ("zones", q.zones),
+        ("mask", q.mask),
+        ("motion_boxes", q.motion),
+        ("paths", q.paths),
+        ("regions", q.regions),
+    ];
+    if options.iter().all(|(_, on)| *on == 0) {
+        return None;
+    }
+    let options: serde_json::Map<String, Value> = options
+        .into_iter()
+        .map(|(name, on)| (name.to_string(), json!(on != 0)))
+        .collect();
+    let (mut bgr, reply) = live_event_image(&json!({
+        "op": "state_current_frame",
+        "camera": camera,
+        "draw_options": options,
+    }))?;
+    if now_ts() - reply["frame_time"].as_f64()? > MAX_LATEST_FRAME_AGE {
+        return None;
+    }
+    for pixel in bgr.as_chunks_mut::<3>().0 {
+        pixel.reverse();
+    }
+    let side = |key: &str| reply[key].as_u64().and_then(|v| u32::try_from(v).ok());
+    RgbImage::from_raw(side("width")?, side("height")?, bgr).map(DynamicImage::ImageRgb8)
 }
 
 fn default_q70() -> u8 {
@@ -1182,19 +1267,9 @@ fn default_q70() -> u8 {
 const MAX_LATEST_FRAME_AGE: f64 = 20.0;
 
 fn latest_preview_frame_path(cache_dir: &Path, camera_name: &str) -> Option<PathBuf> {
-    let dir = cache_dir.join("preview_frames");
-    let prefix = format!("preview_{camera_name}-");
-    let mut best: Option<(String, PathBuf)> = None;
-    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(&prefix)
-            && name.ends_with(".webp")
-            && best.as_ref().is_none_or(|(b, _)| name > *b)
-        {
-            best = Some((name, entry.path()));
-        }
-    }
-    best.map(|(_, p)| p)
+    camera_preview_frames(cache_dir, camera_name)
+        .pop()
+        .map(|(_, path)| path)
 }
 
 fn read_newest_slot(shm: &Path, camera: &str, now: f64) -> Option<Vec<u8>> {
@@ -1295,12 +1370,12 @@ fn read_latest_camera_image(
         && let Ok(bytes) = std::fs::read(&p)
         && let Ok(img) = image::load_from_memory(&bytes)
     {
-        return Some((img, false));
+        return Some((img, true));
     }
 
     const FALLBACK_CAMERA_ERROR_JPG: &[u8] = include_bytes!("../../assets/camera-error.jpg");
     if let Ok(img) = image::load_from_memory(FALLBACK_CAMERA_ERROR_JPG) {
-        return Some((img, true));
+        return Some((img, false));
     }
     None
 }
@@ -1372,21 +1447,17 @@ fn latest_frame_inner(
         return json_error(StatusCode::NOT_FOUND, "Camera not found");
     }
 
-    let Some((mut img, offline)) = read_latest_camera_image(&cfg, camera_name) else {
+    let latest = annotated_frame(camera_name, &q)
+        .map(|img| (img, false))
+        .or_else(|| read_latest_camera_image(&cfg, camera_name));
+    let Some((img, offline)) = latest else {
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Unable to get valid frame from camera",
         );
     };
 
-    if let Some(h) = q.height.filter(|h| *h > 0) {
-        let (ow, oh) = img.dimensions();
-        if oh > 0 {
-            let nw = ((ow as f64) * (h as f64) / (oh as f64)).round().max(1.0) as u32;
-            img = img.resize_exact(nw, h, image::imageops::FilterType::Triangle);
-        }
-    }
-
+    let img = shrink_to_height(img, q.height);
     let Ok((encoded, mime)) = encode_image(&img, extension, q.quality) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid image extension");
     };
@@ -1488,7 +1559,7 @@ async fn recording_snapshot_inner(
             "1",
         ]);
         if let Some(h) = height.filter(|h| *h > 0) {
-            cmd.args(["-vf", &format!("scale=-1:{h}")]);
+            cmd.args(["-vf", &format!("scale=-1:min({h}\\,ih)")]);
         }
         cmd.args(["-c:v", codec.0, "-f", "image2pipe", "pipe:1"]);
         cmd.output()
@@ -1545,22 +1616,15 @@ async fn mjpeg_feed(
             let cfg = st.cfg();
             let name = cam.clone();
             let frame_bytes = tokio::task::spawn_blocking(move || {
-                read_latest_camera_image(&cfg, &name).and_then(|(mut img, _)| {
-                    if h > 0 {
-                        let (ow, oh) = img.dimensions();
-                        if oh > 0 {
-                            let nw =
-                                ((ow as f64) * (h as f64) / (oh as f64)).round().max(1.0) as u32;
-                            img = img.resize_exact(nw, h, image::imageops::FilterType::Triangle);
-                        }
-                    }
+                read_latest_camera_image(&cfg, &name).and_then(|(img, _)| {
+                    let img = shrink_to_height(img, Some(h));
                     encode_image(&img, "jpg", 70).ok().map(|(b, _)| b)
                 })
             })
             .await
             .ok()
             .flatten()
-            .unwrap_or_else(|| black_jpeg(640, h.max(180)));
+            .unwrap_or_else(|| black_jpeg(640, h.clamp(180, 1080)));
 
             let mut part = Vec::with_capacity(frame_bytes.len() + 64);
             part.extend_from_slice(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n");

@@ -31,6 +31,15 @@ pub struct CoreDb {
     vec_loaded: bool,
 }
 
+/// Moves other tasks off this Tokio worker while `f` waits for the database.
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
 impl CoreDb {
     /// Open `db_path`, run pending migrations (creating `backup.db` when
     /// upgrading an existing DB), run bi-weekly `VACUUM` if due, apply runtime
@@ -115,8 +124,7 @@ impl CoreDb {
 
     /// Execute a closure with exclusive access to the SQLite connection.
     pub fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> T) -> T {
-        let mut guard = self.conn.lock().unwrap();
-        f(&mut guard)
+        blocking(|| f(&mut self.conn.lock().unwrap()))
     }
 
     /// Execute a fallible `rusqlite` closure with exclusive access to the SQLite connection.
@@ -124,8 +132,7 @@ impl CoreDb {
         &self,
         f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let mut guard = self.conn.lock().unwrap();
-        f(&mut guard)
+        blocking(|| f(&mut self.conn.lock().unwrap()))
     }
 
     /// Close dangling events left open from a previous process crash.

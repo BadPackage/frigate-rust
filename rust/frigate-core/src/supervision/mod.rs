@@ -1,10 +1,11 @@
 pub mod inference;
 pub mod stream;
 
-use std::collections::{BTreeMap, HashMap};
+use crate::config::SharedConfig;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use frigate_config::FrigateConfig;
@@ -41,7 +42,7 @@ pub struct SupervisionManager {
 impl SupervisionManager {
     pub fn start(
         full_cfg: &FrigateConfig,
-        core_cfg: Arc<RwLock<CoreConfig>>,
+        core_cfg: SharedConfig,
         dispatcher: Arc<CoreDispatcher>,
         bookkeeping: Arc<BookkeepingManager>,
         notices: Arc<NoticeRegistry>,
@@ -144,23 +145,65 @@ impl SupervisionManager {
         refresh: bool,
     ) {
         let clips_dir = core_cfg.clips_dir.to_string_lossy();
-        self.stream.sync_camera(full_cfg, cam_name, &clips_dir);
+        self.stream.sync_camera(full_cfg, cam_name);
+        self.stream.sync_output(full_cfg, &clips_dir);
         self.inference
             .sync_camera(cam_name, full_cfg, core_cfg, db, refresh);
         self.inference.sync_enrichments(full_cfg, core_cfg);
     }
 
-    /// Push live configuration updates for all configured cameras to both
-    /// `frigate-stream` and `frigate-detector`.
-    pub fn sync_all_cameras(
+    /// Move both workers from one configuration to the next, retiring the
+    /// cameras and streams that are gone.
+    pub fn sync_config(
         &self,
-        full_cfg: &FrigateConfig,
+        old_cfg: &FrigateConfig,
+        new_cfg: &FrigateConfig,
         core_cfg: &CoreConfig,
         db: Option<&crate::db::CoreDb>,
-        refresh: bool,
     ) {
-        for cam_name in full_cfg.cameras.keys() {
-            self.sync_camera(cam_name, full_cfg, core_cfg, db, refresh);
+        let clips_dir = core_cfg.clips_dir.to_string_lossy();
+        self.stream.sync_streams(new_cfg);
+        for cam_name in old_cfg.cameras.keys().chain(new_cfg.cameras.keys()) {
+            if new_cfg.cameras.contains_key(cam_name) && old_cfg.cameras.contains_key(cam_name) {
+                continue;
+            }
+            self.stream.sync_camera(new_cfg, cam_name);
+            self.inference
+                .sync_camera(cam_name, new_cfg, core_cfg, db, false);
+        }
+        for cam_name in old_cfg
+            .cameras
+            .keys()
+            .filter(|name| new_cfg.cameras.contains_key(*name))
+        {
+            self.stream.sync_camera(new_cfg, cam_name);
+            self.inference
+                .sync_camera(cam_name, new_cfg, core_cfg, db, false);
+        }
+        self.stream.sync_output(new_cfg, &clips_dir);
+        self.inference.sync_enrichments(new_cfg, core_cfg);
+    }
+}
+
+/// `*_enabled_in_config` describes the saved config, not the active profile.
+pub fn copy_config_flags(base: &CoreConfig, target: &mut CoreConfig) {
+    for (name, to) in &mut target.cameras {
+        let Some(from) = base.cameras.get(name) else {
+            continue;
+        };
+        to.enabled_in_config = from.enabled_in_config;
+        for (to, from) in [
+            (&mut to.record, &from.record),
+            (&mut to.audio, &from.audio),
+            (&mut to.audio_transcription, &from.audio_transcription),
+            (&mut to.ptz_autotracker, &from.ptz_autotracker),
+            (&mut to.review_alerts, &from.review_alerts),
+            (&mut to.review_detections, &from.review_detections),
+            (&mut to.object_descriptions, &from.object_descriptions),
+            (&mut to.review_descriptions, &from.review_descriptions),
+            (&mut to.notifications, &from.notifications),
+        ] {
+            to.enabled_in_config = from.enabled_in_config;
         }
     }
 }
@@ -179,28 +222,27 @@ pub fn apply_runtime_state_to_configs(
         let Some(cam_core) = core_cfg.cameras.get_mut(cam_name) else {
             continue;
         };
-        if !cam_core.enabled_in_config {
-            continue;
-        }
         for (topic, &val) in toggles {
             match topic.as_str() {
-                "enabled" => {
+                "enabled" if !val || cam_core.enabled_in_config => {
                     cam_full.enabled = val;
                     cam_core.enabled = val;
                 }
                 "detect" => {
                     cam_full.detect.enabled = val;
                     cam_core.detect_enabled = val;
+                    cam_full.motion.enabled |= val;
+                    cam_core.motion_enabled |= val;
                 }
                 "snapshots" => {
                     cam_full.snapshots.enabled = val;
                     cam_core.snapshots_enabled = val;
                 }
-                "recordings" => {
+                "recordings" if !val || cam_core.record.enabled_in_config => {
                     cam_full.record.enabled = val;
                     cam_core.record.enabled = val;
                 }
-                "audio" => {
+                "audio" if !val || cam_core.audio.enabled_in_config => {
                     cam_full.audio.enabled = val;
                     cam_core.audio.enabled = val;
                 }
@@ -335,7 +377,7 @@ fn reconnect_delay(reconnects: u32) -> Duration {
 }
 
 fn run_camera_watchdog(
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     dispatcher: Arc<CoreDispatcher>,
     stream: Arc<StreamSupervisor>,
     stop: StopSignal,
@@ -506,12 +548,7 @@ pub fn core_config_from_frigate(cfg: &FrigateConfig, config_dir: &Path) -> CoreC
                     enabled_in_config: cam.onvif.autotracking.enabled,
                 },
                 birdseye_enabled: cam.birdseye.enabled,
-                birdseye_mode: cam
-                    .birdseye
-                    .modes
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "all_objects".to_string()),
+                birdseye_mode: crate::dispatcher::birdseye_modes_payload(&cam.birdseye.modes),
                 review_alerts: ToggleConfig {
                     enabled: cam.review.alerts.enabled,
                     enabled_in_config: cam.review.alerts.enabled,
@@ -619,6 +656,22 @@ pub fn core_config_from_frigate(cfg: &FrigateConfig, config_dir: &Path) -> CoreC
         );
     }
 
+    let classification_type = |model: &Value| -> String {
+        model
+            .get("object_config")
+            .filter(|o| o.is_object())
+            .map_or("state", |o| {
+                o["classification_type"].as_str().unwrap_or("sub_label")
+            })
+            .to_string()
+    };
+    let custom_attribute_models = cfg
+        .classification
+        .custom
+        .iter()
+        .filter(|(_, model)| classification_type(model) == "attribute")
+        .map(|(name, _)| name.clone())
+        .collect();
     let custom_classifications = cfg
         .classification
         .custom
@@ -640,7 +693,7 @@ pub fn core_config_from_frigate(cfg: &FrigateConfig, config_dir: &Path) -> CoreC
                 CustomClassificationCoreConfig {
                     enabled,
                     name: k.clone(),
-                    classification_type: "state".to_string(),
+                    classification_type: classification_type(v),
                     objects: objs,
                     threshold: v.get("threshold").and_then(Value::as_f64).unwrap_or(0.8),
                 },
@@ -648,7 +701,12 @@ pub fn core_config_from_frigate(cfg: &FrigateConfig, config_dir: &Path) -> CoreC
         })
         .collect();
 
-    let detectors = plan_detector_runners(cfg)
+    let runners = plan_detector_runners(cfg);
+    let all_attributes: BTreeSet<String> = runners
+        .iter()
+        .flat_map(|plan| plan.model.attributes_map.values().flatten().cloned())
+        .collect();
+    let detectors = runners
         .into_iter()
         .map(|plan| DetectorInfoConfig {
             name: plan.name,
@@ -713,6 +771,8 @@ pub fn core_config_from_frigate(cfg: &FrigateConfig, config_dir: &Path) -> CoreC
     };
 
     CoreConfig {
+        all_attributes: all_attributes.into_iter().collect(),
+        custom_attribute_models,
         ws_bind: std::env::var("FRIGATE_CORE_WS_BIND")
             .ok()
             .filter(|s| !s.is_empty())

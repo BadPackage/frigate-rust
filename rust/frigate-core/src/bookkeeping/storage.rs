@@ -2,6 +2,7 @@
 //! and disk usage, and performs emergency oldest-first recording cleanup when
 //! free disk space drops below 1 hour of expected bandwidth.
 
+use crate::config::SharedConfig;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,6 @@ use rusqlite::params;
 use serde_json::{Map, Value, json};
 
 use crate::bookkeeping::record_cleanup::clear_and_unlink;
-use crate::config::CoreConfig;
 use crate::db::CoreDb;
 use crate::guard::StopSignal;
 
@@ -39,14 +39,14 @@ impl Default for CameraBandwidthStats {
 }
 
 pub struct StorageMaintainer {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     db: CoreDb,
     camera_stats: Arc<RwLock<HashMap<String, CameraBandwidthStats>>>,
     retention_unmet: Arc<AtomicBool>,
 }
 
 impl StorageMaintainer {
-    pub fn new(config: Arc<RwLock<CoreConfig>>, db: CoreDb) -> Arc<Self> {
+    pub fn new(config: SharedConfig, db: CoreDb) -> Arc<Self> {
         Arc::new(Self {
             config,
             db,
@@ -377,6 +377,7 @@ fn round2(v: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::config::CameraCoreConfig;
+    use crate::config::{CoreConfig, shared_config};
 
     #[test]
     fn calculates_bandwidth_clamps_and_reduces_storage_updating_events() {
@@ -421,7 +422,7 @@ mod tests {
             .unwrap();
         }
 
-        let maint = StorageMaintainer::new(Arc::new(RwLock::new(cfg)), db.clone());
+        let maint = StorageMaintainer::new(shared_config(cfg), db.clone());
         maint.calculate_camera_bandwidth();
         // Avg bw = (1 + 400)/2 * 3600 = 721800 -> clamped to 10000.0
         assert_eq!(maint.expected_hourly_bandwidth(), 10_000.0);

@@ -10,10 +10,10 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::genai::{VlmWatchJob, default_chat_tool_definitions};
+use crate::genai::{ChatToolCall, default_chat_tool_definitions};
 
-use super::auth::{get_current_user, random_hex, require_camera_access, require_role};
-use super::state::{ApiState, json_error, now_ts};
+use super::auth::{random_hex, require_camera_access, require_role};
+use super::state::{ApiState, json_error, unavailable};
 
 pub fn router() -> Router<ApiState> {
     Router::new()
@@ -145,12 +145,9 @@ fn execute_tool_inner(state: &ApiState, tool_name: &str, args: &Value) -> Result
             let payload = if let Some(eid) = args.get("event_id").and_then(Value::as_str) {
                 json!({ "event_id": eid })
             } else {
-                json!(args.get("query").and_then(Value::as_str).unwrap_or(""))
+                json!({ "query": args.get("query").and_then(Value::as_str).unwrap_or("") })
             };
-            let hits = state
-                .embeddings
-                .request("search_thumbnail", payload)
-                .unwrap_or_else(|_| json!([]));
+            let hits = state.embeddings.request("search_thumbnail", payload)?;
             Ok(json!({ "matches": hits }))
         }
         "set_camera_state" => {
@@ -158,6 +155,9 @@ fn execute_tool_inner(state: &ApiState, tool_name: &str, args: &Value) -> Result
                 .get("camera")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "camera is required".to_string())?;
+            if !state.cfg().cameras.contains_key(cam) {
+                return Err(format!("Unknown camera '{cam}'"));
+            }
             let feature = args
                 .get("feature")
                 .and_then(Value::as_str)
@@ -211,6 +211,29 @@ fn default_max_iters() -> usize {
     5
 }
 
+/// The tool calls of a conversation that was paused for approval.
+fn tool_calls_from_tail(messages: &[Value]) -> Option<Vec<ChatToolCall>> {
+    let tail = messages.last().filter(|m| m["role"] == "assistant")?;
+    let calls: Vec<ChatToolCall> = tail["tool_calls"]
+        .as_array()?
+        .iter()
+        .filter_map(|tc| {
+            let function = &tc["function"];
+            let arguments = match &function["arguments"] {
+                Value::String(raw) => serde_json::from_str(raw).unwrap_or_else(|_| json!({})),
+                other => other.clone(),
+            };
+            Some(ChatToolCall {
+                id: tc["id"].as_str()?.to_string(),
+                name: function["name"].as_str()?.to_string(),
+                arguments,
+                thought_signature: tc["thought_signature"].as_str().map(String::from),
+            })
+        })
+        .collect();
+    (!calls.is_empty()).then_some(calls)
+}
+
 async fn chat_completion(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -256,40 +279,54 @@ async fn chat_completion(
         let mut finish_reason = "stop".to_string();
         let mut iters = 0usize;
 
+        let mut resumed = tool_calls_from_tail(&messages);
         for _ in 0..max_iters {
-            iters += 1;
-            let res = client.chat_with_tools(&messages, &tools, Some("auto"))?;
-            finish_reason = res.finish_reason.clone();
-
-            let tc_json: Vec<Value> = res
-                .tool_calls
-                .iter()
-                .map(|tc| {
-                    json!({
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": tc.arguments.to_string(),
-                        }
-                    })
-                })
-                .collect();
-
-            last_msg = json!({
-                "role": "assistant",
-                "content": res.content.clone().unwrap_or_default(),
-                "reasoning": res.reasoning.clone(),
-                "tool_calls": tc_json,
-            });
-            messages.push(last_msg.clone());
-
-            if res.tool_calls.is_empty() {
+            let calls = match resumed.take() {
+                Some(calls) => calls,
+                None => {
+                    iters += 1;
+                    let res = client.chat_with_tools(&messages, &tools, Some("auto"))?;
+                    finish_reason = res.finish_reason.clone();
+                    let calls: Vec<ChatToolCall> = res
+                        .tool_calls
+                        .into_iter()
+                        .map(|tc| ChatToolCall {
+                            id: random_hex(5),
+                            ..tc
+                        })
+                        .collect();
+                    let tool_calls: Vec<Value> = calls
+                        .iter()
+                        .map(|tc| {
+                            let mut call = json!({
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": tc.arguments.to_string(),
+                                }
+                            });
+                            if let Some(signature) = &tc.thought_signature {
+                                call["thought_signature"] = json!(signature);
+                            }
+                            call
+                        })
+                        .collect();
+                    last_msg = json!({
+                        "role": "assistant",
+                        "content": res.content.unwrap_or_default(),
+                        "reasoning": res.reasoning,
+                        "tool_calls": tool_calls,
+                    });
+                    messages.push(last_msg.clone());
+                    calls
+                }
+            };
+            if calls.is_empty() {
                 break;
             }
 
-            let pending_write: Vec<Value> = res
-                .tool_calls
+            let pending_write: Vec<Value> = calls
                 .iter()
                 .filter(|tc| write_tools.contains(&tc.name) && !decisions.contains_key(&tc.id))
                 .map(|tc| json!({ "id": tc.id, "name": tc.name, "arguments": tc.arguments }))
@@ -309,15 +346,15 @@ async fn chat_completion(
                 ));
             }
 
-            for tc in res.tool_calls {
-                let approved = decisions
-                    .get(&tc.id)
-                    .map(|d| d == "approve")
-                    .unwrap_or(true);
-                let out_val = if approved {
+            let mut rejected = Vec::new();
+            for tc in calls {
+                let allowed = !write_tools.contains(&tc.name)
+                    || decisions.get(&tc.id).is_some_and(|d| d == "approve");
+                let out_val = if allowed {
                     execute_tool_inner(&st, &tc.name, &tc.arguments)
                         .unwrap_or_else(|e| json!({ "error": e }))
                 } else {
+                    rejected.push(tc.name.replace('_', " "));
                     json!({ "rejected": true })
                 };
                 all_tool_calls.push(json!({
@@ -331,6 +368,20 @@ async fn chat_completion(
                     "tool_call_id": tc.id,
                     "name": tc.name,
                     "content": out_val.to_string(),
+                }));
+            }
+            if !rejected.is_empty() {
+                // List content keeps the UI from showing this as typed by the user.
+                messages.push(json!({
+                    "role": "user",
+                    "content": [{
+                        "type": "text",
+                        "text": format!(
+                            "I do not want to proceed with the {} call. Ask me for clarification \
+                             or suggest adjustments instead of running it.",
+                            rejected.join(", ")
+                        ),
+                    }],
                 }));
             }
         }
@@ -392,6 +443,7 @@ async fn chat_completion(
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct VlmMonitorBody {
     camera: String,
     condition: String,
@@ -422,46 +474,7 @@ async fn start_vlm_monitor(
     if let Err(resp) = require_camera_access(&headers, &cfg, &body.camera) {
         return resp;
     }
-    if state.genai.client_for_role("chat").is_none() {
-        return json_error(StatusCode::BAD_REQUEST, "No vision chat model configured");
-    }
-    if state
-        .genai
-        .get_vlm_job()
-        .is_some_and(|j| j.status == "running")
-    {
-        return json_error(StatusCode::CONFLICT, "A VLM watch job is already running");
-    }
-
-    let username = get_current_user(&headers)
-        .map(|(u, _)| u)
-        .unwrap_or_else(|_| "admin".to_string());
-    let job_id = format!("vlm_{}", random_hex(8));
-    let job = VlmWatchJob {
-        id: job_id.clone(),
-        job_type: "vlm_watch".to_string(),
-        status: "running".to_string(),
-        start_time: now_ts(),
-        end_time: None,
-        error_message: None,
-        results: None,
-        camera: body.camera,
-        condition: body.condition,
-        max_duration_minutes: body.max_duration_minutes.clamp(1, 1440),
-        labels: body.labels,
-        zones: body.zones,
-        last_reasoning: None,
-        notification_message: None,
-        iteration_count: 0,
-        username,
-    };
-    state.genai.set_vlm_job(Some(job));
-
-    (
-        StatusCode::CREATED,
-        Json(json!({ "success": true, "job_id": job_id })),
-    )
-        .into_response()
+    unavailable("The camera watch monitor")
 }
 
 async fn get_vlm_monitor(State(state): State<ApiState>, headers: HeaderMap) -> Response {
@@ -491,4 +504,25 @@ async fn stop_vlm_monitor(State(state): State<ApiState>, headers: HeaderMap) -> 
     }
     state.genai.set_vlm_job(None);
     Json(json!({ "success": true })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paused_conversation_resumes_with_its_own_calls() {
+        let assistant = json!({
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "abc",
+                "type": "function",
+                "function": { "name": "set_camera_state", "arguments": "{\"camera\":\"front\"}" },
+            }],
+        });
+        let calls = tool_calls_from_tail(&[json!({"role": "user"}), assistant.clone()]).unwrap();
+        assert_eq!(calls[0].id, "abc");
+        assert_eq!(calls[0].arguments["camera"], "front");
+        assert!(tool_calls_from_tail(&[assistant, json!({"role": "tool"})]).is_none());
+    }
 }

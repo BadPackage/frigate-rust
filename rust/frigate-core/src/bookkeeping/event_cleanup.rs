@@ -1,10 +1,10 @@
 //! `EventCleanup`: expires event clips, snapshots, thumbnails, timeline rows,
 //! and sqlite-vec embeddings according to per-camera / per-label retention rules.
 
+use crate::config::SharedConfig;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::config::CoreConfig;
@@ -48,7 +48,7 @@ pub fn delete_event_thumbnail(
 }
 
 pub struct EventCleanup {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     db: CoreDb,
     camera_keys: HashSet<String>,
     removed_camera_labels: Option<Vec<String>>,
@@ -56,7 +56,7 @@ pub struct EventCleanup {
 }
 
 impl EventCleanup {
-    pub fn new(config: Arc<RwLock<CoreConfig>>, db: CoreDb) -> Self {
+    pub fn new(config: SharedConfig, db: CoreDb) -> Self {
         let keys = config.read().unwrap().cameras.keys().cloned().collect();
         Self {
             config,
@@ -392,6 +392,7 @@ impl EventCleanup {
 mod tests {
     use super::*;
     use crate::config::CameraCoreConfig;
+    use crate::config::shared_config;
     use serde_json::json;
 
     #[test]
@@ -453,7 +454,7 @@ mod tests {
             .unwrap();
         }
 
-        let mut cleanup = EventCleanup::new(Arc::new(RwLock::new(cfg)), db.clone());
+        let mut cleanup = EventCleanup::new(shared_config(cfg), db.clone());
         cleanup.expire_events(now).unwrap();
 
         assert!(!clips.join("front-det1.jpg").exists());

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -165,6 +165,26 @@ pub(super) fn cached_preview_listing(preview_dir: &Path) -> Vec<String> {
     guard.0 = mtime_ns;
     guard.1 = files.clone();
     files
+}
+
+/// A camera's preview frames in the cache by time, oldest first.
+pub(crate) fn camera_preview_frames(cache_dir: &Path, camera: &str) -> Vec<(f64, PathBuf)> {
+    let prefix = format!("preview_{camera}-");
+    let mut frames: Vec<(f64, PathBuf)> = std::fs::read_dir(cache_dir.join("preview_frames"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let time = name
+                .to_str()?
+                .strip_prefix(&prefix)?
+                .strip_suffix(".webp")?;
+            Some((time.parse().ok()?, entry.path()))
+        })
+        .collect();
+    frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+    frames
 }
 
 fn is_camera_preview_frame(filename: &str, camera_name: &str) -> bool {

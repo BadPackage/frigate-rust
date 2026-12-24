@@ -182,14 +182,14 @@ pub fn max_not_heard(cfg: &frigate_config::FrigateConfig, camera: &str) -> Optio
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, RwLock};
 
     use super::*;
     use crate::config::CoreConfig;
+    use crate::config::shared_config;
 
     #[test]
     fn audio_detections_start_and_expire_events() {
-        let disp = CoreDispatcher::new(Arc::new(RwLock::new(CoreConfig::default())));
+        let disp = CoreDispatcher::new(shared_config(CoreConfig::default()));
         let mut activity = AudioActivity::default();
 
         activity.update(

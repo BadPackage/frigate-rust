@@ -2,15 +2,15 @@
 //! `event_metadata/{sub_label,attribute}` ZMQ streams, forwards diffs to
 //! `TimelineProcessor`, and emits `event/finalized`.
 
+use crate::config::SharedConfig;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use rusqlite::params;
 use serde_json::{Map, Value, json};
 
-use crate::config::CoreConfig;
 use crate::db::CoreDb;
 use crate::guard::StopSignal;
 
@@ -120,7 +120,7 @@ pub fn should_update_state(prev: &Value, curr: &Value) -> bool {
 type FinalizedSink = Box<dyn Fn(&str, &str, bool) + Send>;
 
 pub struct EventProcessor {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     db: CoreDb,
     timeline_tx: Sender<TimelineInput>,
     events_in_process: HashMap<String, Value>,
@@ -128,11 +128,7 @@ pub struct EventProcessor {
 }
 
 impl EventProcessor {
-    pub fn new(
-        config: Arc<RwLock<CoreConfig>>,
-        db: CoreDb,
-        timeline_tx: Sender<TimelineInput>,
-    ) -> Self {
+    pub fn new(config: SharedConfig, db: CoreDb, timeline_tx: Sender<TimelineInput>) -> Self {
         Self {
             config,
             db,
@@ -827,6 +823,7 @@ impl EventProcessor {
 mod tests {
     use super::*;
     use crate::config::CameraCoreConfig;
+    use crate::config::{CoreConfig, shared_config};
     use std::sync::mpsc;
 
     #[test]
@@ -870,7 +867,7 @@ mod tests {
         cfg.cameras.insert("front".to_string(), cam);
 
         let (tx, _rx) = mpsc::channel();
-        let mut proc = EventProcessor::new(Arc::new(RwLock::new(cfg)), db.clone(), tx);
+        let mut proc = EventProcessor::new(shared_config(cfg), db.clone(), tx);
 
         let start = json!({
             "id": "ev-1",

@@ -694,30 +694,17 @@ fn log_detector_line(line: &str) {
     }
 }
 
-/// Parse a Frigate coordinate spec (comma-separated string or array of numbers)
-/// into pixel-space `[x, y]` polygon vertices.
-fn parse_polygon_points(coords: &Value, width: usize, height: usize) -> Vec<[f64; 2]> {
-    let nums: Vec<f64> = match coords {
-        Value::String(s) => s
-            .split(',')
-            .filter_map(|p| p.trim().parse::<f64>().ok())
-            .collect(),
-        Value::Array(arr) => arr.iter().filter_map(Value::as_f64).collect(),
-        _ => Vec::new(),
-    };
-    if nums.len() < 6 || !nums.len().is_multiple_of(2) {
-        return Vec::new();
-    }
-    let normalized = nums.iter().all(|&v| (0.0..=1.0).contains(&v));
-    let (sx, sy) = if normalized {
-        (width as f64, height as f64)
-    } else {
-        (1.0, 1.0)
-    };
-    nums.as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| [c[0] * sx, c[1] * sy])
+/// Polygons from a coordinate spec in pixels of a `width` by `height` frame.
+/// The config is already normalized, so anything out of range is invalid.
+fn pixel_polygons(coords: &Value, width: usize, height: usize) -> Vec<Vec<[f64; 2]>> {
+    frigate_config::types::parse_polygons(coords)
+        .into_iter()
+        .filter(|p| p.iter().flatten().all(|v| (0.0..=1.0).contains(v)))
+        .map(|p| {
+            p.into_iter()
+                .map(|[x, y]| [x * width as f64, y * height as f64])
+                .collect()
+        })
         .collect()
 }
 
@@ -957,8 +944,7 @@ fn lpr_motion_mask(cam: &CameraConfig) -> Value {
         .mask
         .values()
         .filter(|m| m.enabled)
-        .map(|m| parse_polygon_points(&m.coordinates, width, height))
-        .filter(|p| p.len() >= 3)
+        .flat_map(|m| pixel_polygons(&m.coordinates, width, height))
         .collect();
     if !cam.lpr.enabled || polygons.is_empty() {
         return Value::Null;
@@ -1218,7 +1204,7 @@ pub fn build_camera_setup_command(
         .extra
         .get("min_initialized")
         .and_then(Value::as_i64)
-        .unwrap_or((fps / 2).max(1));
+        .unwrap_or((fps / 2).max(2));
     let max_disappeared = cam
         .detect
         .extra
@@ -1254,16 +1240,14 @@ pub fn build_camera_setup_command(
         .mask
         .values()
         .filter(|m| m.enabled)
-        .map(|m| parse_polygon_points(&m.coordinates, width, height))
-        .filter(|p| p.len() >= 3)
+        .flat_map(|m| pixel_polygons(&m.coordinates, width, height))
         .collect();
     let motion_polys_scaled: Vec<Vec<[f64; 2]>> = cam
         .motion
         .mask
         .values()
         .filter(|m| m.enabled)
-        .map(|m| parse_polygon_points(&m.coordinates, motion_frame_width, motion_frame_height))
-        .filter(|p| p.len() >= 3)
+        .flat_map(|m| pixel_polygons(&m.coordinates, motion_frame_width, motion_frame_height))
         .collect();
 
     let motion_mask_rle = rasterize_polygons_rle(
@@ -1278,8 +1262,7 @@ pub fn build_camera_setup_command(
         .mask
         .values()
         .filter(|m| m.enabled)
-        .map(|m| parse_polygon_points(&m.coordinates, width, height))
-        .filter(|p| p.len() >= 3)
+        .flat_map(|m| pixel_polygons(&m.coordinates, width, height))
         .collect();
 
     let mut filters_json = Map::new();
@@ -1298,10 +1281,7 @@ pub fn build_camera_setup_command(
         let default_min_score = if attributes.contains(label) { 0.7 } else { 0.5 };
         let mut polys = global_obj_polys.clone();
         for m in f.mask.values().filter(|m| m.enabled) {
-            let p = parse_polygon_points(&m.coordinates, width, height);
-            if p.len() >= 3 {
-                polys.push(p);
-            }
+            polys.extend(pixel_polygons(&m.coordinates, width, height));
         }
         let mask_val = kept_pixels_rle(&polys, width, height);
         let min_ratio = f
@@ -1357,7 +1337,10 @@ pub fn build_camera_setup_command(
 
     let mut zones_json = Map::new();
     for (zname, z) in &cam.zones {
-        let contour: Vec<[i64; 2]> = parse_polygon_points(&z.coordinates, width, height)
+        let contour: Vec<[i64; 2]> = pixel_polygons(&z.coordinates, width, height)
+            .into_iter()
+            .next()
+            .unwrap_or_default()
             .into_iter()
             .map(|p| [p[0].round() as i64, p[1].round() as i64])
             .collect();
@@ -1457,11 +1440,13 @@ pub fn build_camera_setup_command(
     let mqtt_req_zones: Vec<String> = cam
         .mqtt
         .get("required_zones")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
+        .map(|v| match v {
+            Value::Array(zones) => zones
+                .iter()
+                .filter_map(|z| z.as_str().map(String::from))
+                .collect(),
+            Value::String(zone) => vec![zone.clone()],
+            _ => Vec::new(),
         })
         .unwrap_or_default();
 

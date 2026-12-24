@@ -2,10 +2,11 @@
 //! `"reviews"` / `"{camera}/review_status"` broadcasts, and `review/{camera}` ZMQ
 //! updates from `detection/{video,audio,api,lpr,classification_state}`.
 
+use crate::config::SharedConfig;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use image::imageops::FilterType;
@@ -14,7 +15,7 @@ use memmap2::Mmap;
 use rusqlite::params;
 use serde_json::{Value, json};
 
-use crate::config::{CameraCoreConfig, CoreConfig};
+use crate::config::CameraCoreConfig;
 use crate::db::{CoreDb, generate_frigate_id, now_unix_f64};
 use crate::dispatcher::CoreDispatcher;
 use crate::guard::StopSignal;
@@ -527,7 +528,7 @@ impl PendingReviewSegment {
 type ReviewPubSink = Box<dyn Fn(&str, &Value) + Send>;
 
 pub struct ReviewSegmentMaintainer {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     db: CoreDb,
     dispatcher: Arc<CoreDispatcher>,
     active_segments: HashMap<String, PendingReviewSegment>,
@@ -539,11 +540,7 @@ pub struct ReviewSegmentMaintainer {
 }
 
 impl ReviewSegmentMaintainer {
-    pub fn new(
-        config: Arc<RwLock<CoreConfig>>,
-        db: CoreDb,
-        dispatcher: Arc<CoreDispatcher>,
-    ) -> Self {
+    pub fn new(config: SharedConfig, db: CoreDb, dispatcher: Arc<CoreDispatcher>) -> Self {
         let last_camera_state = config
             .read()
             .unwrap()
@@ -1332,6 +1329,7 @@ impl ReviewSegmentMaintainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{CoreConfig, shared_config};
 
     fn test_cam() -> CameraCoreConfig {
         let mut cam = CameraCoreConfig {
@@ -1370,7 +1368,7 @@ mod tests {
         let db = CoreDb::open_in_memory().unwrap();
         let mut cfg = CoreConfig::default();
         cfg.cameras.insert("front".to_string(), test_cam());
-        let cfg_arc = Arc::new(RwLock::new(cfg));
+        let cfg_arc = shared_config(cfg);
         let disp = CoreDispatcher::new(cfg_arc.clone());
         let mut maint = ReviewSegmentMaintainer::new(cfg_arc, db.clone(), disp);
 
@@ -1436,7 +1434,7 @@ mod tests {
         let db = CoreDb::open_in_memory().unwrap();
         let mut cfg = CoreConfig::default();
         cfg.cameras.insert("front".to_string(), test_cam());
-        let cfg_arc = Arc::new(RwLock::new(cfg));
+        let cfg_arc = shared_config(cfg);
         let disp = CoreDispatcher::new(cfg_arc.clone());
         let mut maint = ReviewSegmentMaintainer::new(cfg_arc, db.clone(), disp);
 

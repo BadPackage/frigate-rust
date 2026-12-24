@@ -2,7 +2,7 @@
 //! StateCoordinator (dedicated thread owning ZMQ proxy_pub/proxy_sub/comms_req,
 //! CameraActivityManager, and event_metadata/* handling).
 
-use super::draw::blank_thumbnail_bytes;
+use super::draw::{blank_thumbnail_bytes, render_saved_snapshot};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::activity::CameraActivityManager;
 use super::camera_state::{CameraState, CameraStateOutputs};
-use super::config::{CameraStateConfig, DrawOptions};
+use super::config::{CameraStateConfig, DrawOptions, SavedSnapshot};
 use super::identity::FaceReading;
 use super::ptz_math::{PtzAction, PtzRuntimeStatus};
 use crate::track::BoxI;
@@ -121,6 +121,12 @@ impl StateRegistry {
             }
         }
         None
+    }
+
+    pub fn render_saved_snapshot(&self, saved: &SavedSnapshot) -> Option<Vec<u8>> {
+        let config = self.get(&saved.camera)?.lock().unwrap().config.clone();
+        let decoded = image::load_from_memory(&std::fs::read(&saved.path).ok()?).ok()?;
+        render_saved_snapshot(decoded, saved, &config)
     }
 
     pub fn event_thumbnail(&self, event_id: &str, ext: &str) -> Option<(String, Vec<u8>)> {

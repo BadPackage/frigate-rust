@@ -2,16 +2,15 @@
 //! into `timeline` table rows, buffering unsaved events in `pre_event_cache`
 //! until `has_clip` or `has_snapshot` becomes true.
 
+use crate::config::SharedConfig;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use rusqlite::params;
 use serde_json::{Map, Value, json};
 
 use crate::bookkeeping::events::{TimelineInput, to_relative_box};
-use crate::config::CoreConfig;
 use crate::db::CoreDb;
 use crate::guard::StopSignal;
 
@@ -26,13 +25,13 @@ struct TimelineEntry {
 }
 
 pub struct TimelineProcessor {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     db: CoreDb,
     pre_event_cache: HashMap<String, Vec<TimelineEntry>>,
 }
 
 impl TimelineProcessor {
-    pub fn new(config: Arc<RwLock<CoreConfig>>, db: CoreDb) -> Self {
+    pub fn new(config: SharedConfig, db: CoreDb) -> Self {
         Self {
             config,
             db,
@@ -324,6 +323,7 @@ fn extract_zone_set(v: &Value) -> HashSet<String> {
 mod tests {
     use super::*;
     use crate::config::CameraCoreConfig;
+    use crate::config::{CoreConfig, shared_config};
 
     #[test]
     fn unsaved_event_writes_nothing_and_clears_cache_on_end() {
@@ -333,7 +333,7 @@ mod tests {
         cam.detect.width = Some(1000);
         cam.detect.height = Some(1000);
         cfg.cameras.insert("front".to_string(), cam);
-        let mut proc = TimelineProcessor::new(Arc::new(RwLock::new(cfg)), db.clone());
+        let mut proc = TimelineProcessor::new(shared_config(cfg), db.clone());
 
         let base = json!({
             "id": "ev-unsaved",
@@ -379,7 +379,7 @@ mod tests {
         cam.detect.width = Some(1000);
         cam.detect.height = Some(1000);
         cfg.cameras.insert("front".to_string(), cam);
-        let mut proc = TimelineProcessor::new(Arc::new(RwLock::new(cfg)), db.clone());
+        let mut proc = TimelineProcessor::new(shared_config(cfg), db.clone());
 
         let start = json!({
             "id": "ev-saved",

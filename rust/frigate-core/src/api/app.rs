@@ -14,10 +14,14 @@ use serde_json::{Map, Value, json};
 
 use crate::bookkeeping::stats_store::Tier;
 
+use frigate_config::credentials::{holds_masked_value, mask_value, restore_masked_camera_paths};
+use frigate_config::types::REDACTED_CREDENTIAL_SENTINEL;
+
 use super::auth::{
     get_allowed_cameras_for_filter, random_hex, require_authenticated, require_role,
 };
 use super::logs;
+use super::media_sync;
 use super::state::{ApiState, MediaSyncJob, json_error, json_ok, now_ts};
 
 pub fn router() -> Router<ApiState> {
@@ -71,7 +75,7 @@ async fn is_healthy() -> Response {
 }
 
 async fn version(State(state): State<ApiState>) -> Response {
-    let v = state.cfg().version;
+    let v = state.cfg().version.clone();
     (
         StatusCode::OK,
         [("content-type", "text/plain; charset=utf-8")],
@@ -81,7 +85,7 @@ async fn version(State(state): State<ApiState>) -> Response {
 }
 
 async fn config_schema(State(state): State<ApiState>) -> Response {
-    if let Some(schema) = state.cfg().config_schema_json {
+    if let Some(schema) = &state.cfg().config_schema_json {
         return Json(schema).into_response();
     }
     Json(frigate_config::generate_config_schema()).into_response()
@@ -299,114 +303,117 @@ async fn metrics(State(state): State<ApiState>, headers: HeaderMap) -> Response 
         .into_response()
 }
 
-fn redact_config_for_response(mut val: Value, is_admin: bool) -> Value {
-    let Some(root) = val.as_object_mut() else {
-        return val;
+fn redact(section: Option<&mut Value>, keys: &[&str]) {
+    let Some(section) = section.and_then(Value::as_object_mut) else {
+        return;
     };
+    for key in keys {
+        if let Some(secret) = section
+            .get_mut(*key)
+            .filter(|v| !v.is_null() && v.as_str() != Some(""))
+        {
+            *secret = json!(REDACTED_CREDENTIAL_SENTINEL);
+        }
+    }
+}
 
-    if let Some(mqtt) = root.get_mut("mqtt").and_then(|v| v.as_object_mut())
-        && mqtt.get("password").and_then(|v| v.as_str()).is_some()
-    {
-        mqtt.insert(
-            "password".to_string(),
-            Value::String("**********".to_string()),
-        );
+fn drop_keys(section: Option<&mut Value>, keys: &[&str]) {
+    if let Some(section) = section.and_then(Value::as_object_mut) {
+        for key in keys {
+            section.remove(*key);
+        }
     }
-    if let Some(proxy) = root.get_mut("proxy").and_then(|v| v.as_object_mut())
-        && proxy.get("auth_secret").and_then(|v| v.as_str()).is_some()
-    {
-        proxy.insert(
-            "auth_secret".to_string(),
-            Value::String("**********".to_string()),
-        );
+}
+
+fn redact_restream(restream: &mut Value) {
+    if let Some(streams) = restream.get_mut("streams") {
+        mask_value(streams);
     }
-    if let Some(genai) = root.get_mut("genai").and_then(|v| v.as_object_mut()) {
-        for (_name, prov) in genai.iter_mut() {
-            if let Some(pobj) = prov.as_object_mut()
-                && pobj.get("api_key").and_then(|v| v.as_str()).is_some()
-            {
-                pobj.insert(
-                    "api_key".to_string(),
-                    Value::String("**********".to_string()),
-                );
+    for section in ["rtsp", "api", "mqtt"] {
+        redact(restream.get_mut(section), &["username", "password"]);
+    }
+    redact(restream.get_mut("ngrok"), &["command"]);
+    if let Some(accessories) = restream.get_mut("homekit").and_then(Value::as_object_mut) {
+        for accessory in accessories.values_mut() {
+            redact(Some(accessory), &["pin", "device_private", "pairings"]);
+        }
+    }
+    // Publish destinations carry stream keys in the URL path.
+    if let Some(targets) = restream.get_mut("publish").and_then(Value::as_object_mut) {
+        for target in targets.values_mut() {
+            *target = json!(REDACTED_CREDENTIAL_SENTINEL);
+        }
+    }
+}
+
+fn redact_config_for_response(mut root: Value, is_admin: bool) -> Value {
+    const FFMPEG_ARGS: [&str; 3] = ["global_args", "input_args", "output_args"];
+
+    redact(root.get_mut("mqtt"), &["password"]);
+    redact(root.get_mut("proxy"), &["auth_secret"]);
+    if let Some(providers) = root.get_mut("genai").and_then(Value::as_object_mut) {
+        for provider in providers.values_mut() {
+            redact(Some(provider), &["api_key"]);
+            if !is_admin {
+                drop_keys(Some(provider), &["base_url", "provider_options"]);
             }
         }
     }
 
-    if let Some(cameras) = root.get_mut("cameras").and_then(|v| v.as_object_mut()) {
-        for (_name, cam) in cameras.iter_mut() {
-            if let Some(cobj) = cam.as_object_mut() {
-                if let Some(onvif) = cobj.get_mut("onvif").and_then(|v| v.as_object_mut())
-                    && onvif.get("password").and_then(|v| v.as_str()).is_some()
-                {
-                    onvif.insert(
-                        "password".to_string(),
-                        Value::String("**********".to_string()),
-                    );
+    if let Some(cameras) = root.get_mut("cameras").and_then(Value::as_object_mut) {
+        for camera in cameras.values_mut() {
+            redact(camera.get_mut("onvif"), &["password"]);
+            redact(camera.pointer_mut("/base_config/onvif"), &["password"]);
+            for pointer in ["/ffmpeg/inputs", "/base_config/ffmpeg/inputs"] {
+                let inputs = camera.pointer_mut(pointer).and_then(Value::as_array_mut);
+                for input in inputs.into_iter().flatten() {
+                    if is_admin {
+                        if let Some(path) = input.get_mut("path") {
+                            mask_value(path);
+                        }
+                    } else {
+                        input["path"] = json!("");
+                        drop_keys(Some(input), &FFMPEG_ARGS);
+                    }
                 }
-                if !is_admin {
-                    cobj.insert("ffmpeg_cmds".to_string(), json!([]));
-                    cobj.remove("webui_url");
-                    if let Some(ff) = cobj.get_mut("ffmpeg").and_then(|v| v.as_object_mut()) {
-                        for key in ["global_args", "input_args", "output_args"] {
-                            ff.remove(key);
-                        }
-                        if let Some(inputs) = ff.get_mut("inputs").and_then(|v| v.as_array_mut()) {
-                            for inp in inputs {
-                                if let Some(iobj) = inp.as_object_mut() {
-                                    iobj.insert("path".to_string(), Value::String(String::new()));
-                                    for key in ["global_args", "input_args", "output_args"] {
-                                        iobj.remove(key);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(notif) = cobj
-                        .get_mut("notifications")
-                        .and_then(|v| v.as_object_mut())
-                    {
-                        notif.insert("email".to_string(), Value::Null);
-                    }
+            }
+            if is_admin {
+                continue;
+            }
+            camera["ffmpeg_cmds"] = json!([]);
+            drop_keys(Some(camera), &["webui_url"]);
+            for pointer in ["/ffmpeg", "/base_config/ffmpeg"] {
+                drop_keys(camera.pointer_mut(pointer), &FFMPEG_ARGS);
+            }
+            for pointer in ["/notifications", "/base_config/notifications"] {
+                redact(camera.pointer_mut(pointer), &["email"]);
+            }
+            if let Some(profiles) = camera.get_mut("profiles").and_then(Value::as_object_mut) {
+                for profile in profiles.values_mut() {
+                    redact(profile.get_mut("notifications"), &["email"]);
                 }
             }
         }
     }
 
     if !is_admin {
-        root.remove("environment_vars");
-        root.remove("webui_url");
-        if let Some(notif) = root
-            .get_mut("notifications")
-            .and_then(|v| v.as_object_mut())
-        {
-            notif.insert("email".to_string(), Value::Null);
-        }
-        if let Some(ff) = root.get_mut("ffmpeg").and_then(|v| v.as_object_mut()) {
-            ff.remove("global_args");
-            ff.remove("input_args");
-            ff.remove("output_args");
-        }
-        if let Some(restream) = root.get("restream").and_then(|v| v.as_object()) {
-            let mut safe_streams = Map::new();
-            if let Some(streams) = restream.get("streams").and_then(|v| v.as_object()) {
-                for name in streams.keys() {
-                    safe_streams.insert(name.clone(), Value::Array(Vec::new()));
-                }
-            }
-            let webrtc = restream.get("webrtc").cloned().unwrap_or(Value::Null);
-            let safe_restream = json!({
-                "streams": Value::Object(safe_streams),
-                "webrtc": webrtc,
-            });
-            root.insert("restream".to_string(), safe_restream.clone());
-            root.insert("go2rtc".to_string(), safe_restream);
-        }
-    } else if let Some(restream) = root.get("restream").cloned() {
-        root.insert("go2rtc".to_string(), restream);
+        drop_keys(Some(&mut root), &["environment_vars", "webui_url"]);
+        redact(root.get_mut("notifications"), &["email"]);
+        drop_keys(root.get_mut("ffmpeg"), &FFMPEG_ARGS);
     }
-
-    val
+    if let Some(mut restream) = root.get("restream").filter(|r| r.is_object()).cloned() {
+        if is_admin {
+            redact_restream(&mut restream);
+        } else {
+            let names = restream["streams"].as_object().into_iter().flatten();
+            let streams: Map<String, Value> =
+                names.map(|(name, _)| (name.clone(), json!([]))).collect();
+            restream = json!({ "streams": streams, "webrtc": restream["webrtc"] });
+        }
+        root["go2rtc"] = restream.clone();
+        root["restream"] = restream;
+    }
+    root
 }
 
 async fn get_config(State(state): State<ApiState>, headers: HeaderMap) -> Response {
@@ -441,7 +448,7 @@ async fn get_profiles(State(state): State<ApiState>, headers: HeaderMap) -> Resp
         return resp;
     }
     let cfg = state.cfg();
-    if let Some(info) = cfg.profiles_info_json {
+    if let Some(info) = &cfg.profiles_info_json {
         return Json(info).into_response();
     }
     if let (Ok(pm), Ok(fc)) = (state.profile_manager.lock(), state.full_config.read()) {
@@ -596,11 +603,9 @@ async fn config_save(
         return json_error(StatusCode::BAD_REQUEST, "Config body cannot be empty");
     }
     let config_file = frigate_config::types::find_config_file(&cfg.config_dir);
-    let parsed = match frigate_config::yaml_edit::save_raw_config(&config_file, &raw) {
-        Ok(p) => p,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
-    };
-    state.swap_frigate_config(parsed);
+    if let Err(e) = frigate_config::yaml_edit::save_raw_config(&config_file, &raw) {
+        return json_error(StatusCode::BAD_REQUEST, e);
+    }
 
     if q.save_option == "restart" {
         let _ = restart_process();
@@ -649,22 +654,34 @@ async fn config_set(
             updates.insert(k.into_owned(), parsed_val);
         }
     }
+    let config_file = frigate_config::types::find_config_file(&cfg.config_dir);
     if updates.is_empty()
-        && let Some(ref data) = b.config_data
-        && let Err(e) = frigate_config::yaml_edit::flatten_config_data(data, "", &mut updates)
+        && let Some(mut data) = b.config_data
     {
-        return json_error(StatusCode::BAD_REQUEST, e);
+        let saved: Value = if b.skip_save {
+            serde_json::to_value(state.base_config()).unwrap_or_default()
+        } else {
+            std::fs::read_to_string(&config_file)
+                .ok()
+                .and_then(|raw| serde_saphyr::from_str(&raw).ok())
+                .unwrap_or_default()
+        };
+        let vars = frigate_config::env::load_frigate_vars(&saved).unwrap_or_default();
+        if let Err(e) = restore_masked_camera_paths(&mut data, &saved, &vars)
+            .and_then(|()| frigate_config::yaml_edit::flatten_config_data(&data, "", &mut updates))
+        {
+            return json_error(StatusCode::BAD_REQUEST, e);
+        }
+    }
+    if let Some((key, _)) = updates.iter().find(|(_, v)| holds_masked_value(v)) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            format!("{key} contains masked or saved credentials; resend it with real values"),
+        );
     }
 
     if b.skip_save {
-        let mut doc = {
-            let fc = state
-                .full_config
-                .read()
-                .map(|c| c.clone())
-                .unwrap_or_default();
-            serde_json::to_value(&fc).unwrap_or_else(|_| json!({}))
-        };
+        let mut doc = { serde_json::to_value(state.base_config()).unwrap_or_else(|_| json!({})) };
         frigate_config::yaml_edit::apply_dotted_updates(&mut doc, &b.replace_paths, &updates);
         let mut updated_cfg: frigate_config::FrigateConfig = match serde_json::from_value(doc) {
             Ok(c) => c,
@@ -687,7 +704,6 @@ async fn config_set(
         return json_ok("Config applied in-memory");
     }
 
-    let config_file = frigate_config::types::find_config_file(&cfg.config_dir);
     let updated_cfg = match frigate_config::yaml_edit::update_config_file(
         &config_file,
         &b.replace_paths,
@@ -772,7 +788,7 @@ async fn genai_probe(
     if crate::genai::GenAiProviderKind::parse(&body.provider).is_none() {
         return json_error(StatusCode::BAD_REQUEST, "Unknown provider");
     }
-    let api_key = if body.api_key.as_deref() == Some("__FRIGATE_SAVED_CREDENTIAL__") {
+    let api_key = if body.api_key.as_deref() == Some(REDACTED_CREDENTIAL_SENTINEL) {
         body.name
             .as_deref()
             .and_then(|n| state.genai.saved_api_key(n))
@@ -856,6 +872,15 @@ struct LogsQuery {
     end: Option<i64>,
 }
 
+async fn read_from(path: &Path, start: u64) -> std::io::Result<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path).await?;
+    file.seek(std::io::SeekFrom::Start(start)).await?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await?;
+    Ok(bytes)
+}
+
 async fn get_logs(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -895,15 +920,22 @@ async fn get_logs(
             move |(path, mut pos, mut partial)| async move {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 let mut chunk = String::new();
-                if let Ok(bytes) = tokio::fs::read(&path).await {
-                    let len = bytes.len() as u64;
-                    if len < pos {
-                        pos = 0;
-                        partial.clear();
-                    }
-                    if len > pos {
-                        partial.push_str(&String::from_utf8_lossy(&bytes[pos as usize..]));
-                        pos = len;
+                let len = tokio::fs::metadata(&path).await.map_or(pos, |m| m.len());
+                if len < pos {
+                    pos = 0;
+                    partial.clear();
+                }
+                if len > pos
+                    && let Ok(bytes) = read_from(&path, pos).await
+                {
+                    // A character can be cut off at the end of the file.
+                    let end = match std::str::from_utf8(&bytes) {
+                        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                        _ => bytes.len(),
+                    };
+                    if end > 0 {
+                        partial.push_str(&String::from_utf8_lossy(&bytes[..end]));
+                        pos += end as u64;
                         if let Some(cut) = partial.rfind('\n') {
                             let complete: String = partial.drain(..=cut).collect();
                             let text = logs::service_lines(&complete, filter_stream);
@@ -1054,116 +1086,54 @@ async fn start_media_sync(
 }
 
 fn run_media_sync_job(state: &ApiState, job_id: &str) {
-    let (dry_run, media_types) = {
-        let Ok(mut jobs) = state.media_sync_jobs.lock() else {
-            return;
-        };
-        let Some(j) = jobs.get_mut(job_id) else {
-            return;
-        };
-        j.status = "running".to_string();
-        (j.dry_run, j.media_types.clone())
+    let update = |f: &dyn Fn(&mut MediaSyncJob)| {
+        let job = state.media_sync_jobs.lock().ok().and_then(|mut jobs| {
+            let job = jobs.get_mut(job_id)?;
+            f(job);
+            Some(job.clone())
+        });
+        if let Some(job) = &job {
+            state.dispatcher.update_job_state(json!(job));
+        }
+        job
     };
 
-    let sync_all = media_types.iter().any(|m| m == "all");
-    let mut orphaned_recordings = 0usize;
-    let mut orphaned_previews = 0usize;
-    let mut orphaned_thumbnails = 0usize;
+    let Some(job) = update(&|j| j.status = "running".to_string()) else {
+        return;
+    };
+    let Some(db) = state.bookkeeping.db() else {
+        update(&|j| {
+            j.status = "failed".to_string();
+            j.error_message = Some("Database is not available".to_string());
+            j.end_time = Some(now_ts());
+        });
+        return;
+    };
 
-    if let Some(db) = state.bookkeeping.db() {
-        if sync_all || media_types.iter().any(|m| m == "recordings") {
-            let paths: Vec<(String, String)> = db
-                .query(|conn| {
-                    let mut stmt = conn.prepare("SELECT id, path FROM recordings")?;
-                    let rows = stmt
-                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-                    Ok(rows.filter_map(|r| r.ok()).collect())
-                })
-                .unwrap_or_default();
-            let missing_ids: Vec<String> = paths
-                .into_iter()
-                .filter(|(_, p)| !Path::new(p).exists())
-                .map(|(id, _)| id)
-                .collect();
-            orphaned_recordings = missing_ids.len();
-            if !dry_run && !missing_ids.is_empty() {
-                let _ = db.query(|conn| {
-                    for chunk in missing_ids.chunks(500) {
-                        let placeholders = vec!["?"; chunk.len()].join(",");
-                        let sql = format!("DELETE FROM recordings WHERE id IN ({placeholders})");
-                        let params_vec: Vec<&dyn rusqlite::ToSql> =
-                            chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-                        conn.execute(&sql, rusqlite::params_from_iter(params_vec))?;
-                    }
-                    Ok(())
-                });
-            }
-        }
-        if sync_all || media_types.iter().any(|m| m == "previews") {
-            let paths: Vec<(String, String)> = db
-                .query(|conn| {
-                    let mut stmt = conn.prepare("SELECT id, path FROM previews")?;
-                    let rows = stmt
-                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-                    Ok(rows.filter_map(|r| r.ok()).collect())
-                })
-                .unwrap_or_default();
-            let missing_ids: Vec<String> = paths
-                .into_iter()
-                .filter(|(_, p)| !Path::new(p).exists())
-                .map(|(id, _)| id)
-                .collect();
-            orphaned_previews = missing_ids.len();
-            if !dry_run && !missing_ids.is_empty() {
-                let _ = db.query(|conn| {
-                    for chunk in missing_ids.chunks(500) {
-                        let placeholders = vec!["?"; chunk.len()].join(",");
-                        let sql = format!("DELETE FROM previews WHERE id IN ({placeholders})");
-                        let params_vec: Vec<&dyn rusqlite::ToSql> =
-                            chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-                        conn.execute(&sql, rusqlite::params_from_iter(params_vec))?;
-                    }
-                    Ok(())
-                });
-            }
-        }
-        if sync_all || media_types.iter().any(|m| m == "thumbnails") {
-            let cfg = state.cfg();
-            let event_ids: HashSet<String> = db
-                .query(|conn| {
-                    let mut stmt = conn.prepare("SELECT id FROM event")?;
-                    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-                    Ok(rows.filter_map(|r| r.ok()).collect())
-                })
-                .unwrap_or_default();
-            if cfg.thumb_dir.exists() {
-                for entry in walkdir::WalkDir::new(&cfg.thumb_dir).into_iter().flatten() {
-                    if entry.file_type().is_file()
-                        && let Some(stem) = entry.path().file_stem().and_then(|s| s.to_str())
-                        && !event_ids.contains(stem)
-                    {
-                        orphaned_thumbnails += 1;
-                        if !dry_run {
-                            let _ = std::fs::remove_file(entry.path());
-                        }
-                    }
-                }
-            }
+    let cfg = state.cfg();
+    let results = media_sync::sync_media(
+        &cfg,
+        &db,
+        &job.media_types,
+        media_sync::SyncOptions {
+            dry_run: job.dry_run,
+            force: job.force,
+        },
+    );
+    if job.verbose {
+        let path = cfg
+            .config_dir
+            .join("media_sync")
+            .join(format!("{job_id}.txt"));
+        if let Err(e) = media_sync::write_report(&results, &path, job_id, job.dry_run) {
+            crate::error!("Failed to write orphan report to {}: {e}", path.display());
         }
     }
-
-    if let Ok(mut jobs) = state.media_sync_jobs.lock()
-        && let Some(j) = jobs.get_mut(job_id)
-    {
+    update(&|j| {
         j.status = "success".to_string();
         j.end_time = Some(now_ts());
-        j.results = Some(json!({
-            "dry_run": dry_run,
-            "orphaned_recordings": orphaned_recordings,
-            "orphaned_previews": orphaned_previews,
-            "orphaned_thumbnails": orphaned_thumbnails,
-        }));
-    }
+        j.results = Some(media_sync::results_json(&results));
+    });
 }
 
 async fn get_current_media_sync(State(state): State<ApiState>, headers: HeaderMap) -> Response {

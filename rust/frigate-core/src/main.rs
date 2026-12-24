@@ -16,19 +16,17 @@
 //! - `frigate-core config-translations [--check] [DIR]`: generates or checks
 //!   `web/public/locales/en/config/{global,cameras}.json` from the Rust schema.
 
+use frigate_core::config::shared_config;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use frigate_config::{FrigateConfig, config_dir_from_env, migrate_config_file};
 use frigate_core::api::{ApiState, openapi, serve_api};
 use frigate_core::bookkeeping::BookkeepingManager;
 use frigate_core::dispatcher::CoreDispatcher;
 use frigate_core::ipc::CoreIpcServer;
-use frigate_core::runtime_state::RuntimeStatePersistence;
-use frigate_core::supervision::{
-    SupervisionManager, apply_runtime_state_to_configs, core_config_from_frigate,
-};
+use frigate_core::supervision::{SupervisionManager, core_config_from_frigate};
 use frigate_core::{error, info, warning};
 
 #[tokio::main]
@@ -216,24 +214,12 @@ async fn run_daemon() -> Result<(), String> {
         error!("Failed starting the detection proxy: {e}");
     }
 
-    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let shared_cfg = shared_config(cfg);
     let dispatcher = CoreDispatcher::new(shared_cfg.clone());
     let bookkeeping = BookkeepingManager::new(shared_cfg.clone(), dispatcher.clone());
     let api_state = ApiState::new(shared_cfg.clone(), dispatcher.clone(), bookkeeping.clone());
 
     api_state.swap_frigate_config(full_cfg.clone());
-
-    // Reapply persisted runtime camera toggles (.runtime_state.json) after
-    // swap_frigate_config so `*_enabled_in_config` retains the config.yml values.
-    if !shared_cfg.read().unwrap().safe_mode {
-        let rt_path = shared_cfg.read().unwrap().runtime_state_path.clone();
-        let saved_toggles = RuntimeStatePersistence::new(rt_path).load();
-        if !saved_toggles.is_empty() {
-            let mut fc_guard = api_state.full_config.write().unwrap();
-            let mut core_guard = shared_cfg.write().unwrap();
-            apply_runtime_state_to_configs(&mut fc_guard, &mut core_guard, &saved_toggles);
-        }
-    }
 
     let onvif = api_state.onvif.clone();
     dispatcher.set_ptz_handler(Arc::new(move |cam, cmd| {
@@ -247,26 +233,11 @@ async fn run_daemon() -> Result<(), String> {
 
     let profile_state = api_state.clone();
     dispatcher.set_profile_handler(Arc::new(move |profile_name| {
-        let mut updated_cfg = profile_state
-            .full_config
-            .read()
-            .map(|c| c.clone())
-            .unwrap_or_default();
-        let res = profile_state
-            .profile_manager
-            .lock()
-            .map_err(|_| "profile lock poisoned".to_string())
-            .and_then(|mut pm| pm.activate(&mut updated_cfg, profile_name.as_deref()));
-        match res {
-            Ok(()) => {
-                let state_str = updated_cfg
-                    .active_profile
-                    .clone()
-                    .unwrap_or_else(|| "none".to_string());
-                profile_state.swap_frigate_config(updated_cfg);
+        match profile_state.activate_profile(profile_name.as_deref()) {
+            Ok(active) => {
                 profile_state.dispatcher.publish(
                     "profile/state",
-                    serde_json::Value::String(state_str),
+                    serde_json::Value::String(active.unwrap_or_else(|| "none".to_string())),
                     true,
                     false,
                     false,
@@ -328,6 +299,9 @@ async fn run_daemon() -> Result<(), String> {
 
     if let Err(e) = bookkeeping.start(true) {
         warning!("Bookkeeping start warning: {e}");
+    }
+    if let Some(db) = bookkeeping.db() {
+        frigate_core::api::export::reap_stale_exports(&api_state.cfg(), &db);
     }
     api_state.on_db_ready();
 

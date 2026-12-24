@@ -1,3 +1,4 @@
+use crate::config::{SharedConfig, edit_config};
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
@@ -54,8 +55,83 @@ pub struct CachedSnapshots {
     pub audio_transcription_state: String,
 }
 
+/// Publishes on the detection bus. An XPUB socket can tell when the first
+/// subscriptions have arrived; anything sent before that is lost.
+struct BusPublisher {
+    socket: zmq::Socket,
+    subscribed: bool,
+}
+
+impl BusPublisher {
+    const HANDSHAKE_MS: i64 = 1000;
+
+    fn connect(endpoint: &str) -> Result<Self, zmq::Error> {
+        let socket = zmq::Context::new().socket(zmq::XPUB)?;
+        socket.set_linger(0)?;
+        socket.connect(endpoint)?;
+        Ok(Self {
+            socket,
+            subscribed: false,
+        })
+    }
+
+    fn send(&mut self, message: &str) {
+        if !self.subscribed {
+            self.subscribed = self
+                .socket
+                .poll(zmq::POLLIN, Self::HANDSHAKE_MS)
+                .is_ok_and(|n| n > 0);
+            // the proxy forwards the other subscriptions right behind the first
+            while self.socket.poll(zmq::POLLIN, 20).is_ok_and(|n| n > 0) {
+                let _ = self.socket.recv_bytes(zmq::DONTWAIT);
+            }
+        }
+        while self.socket.recv_bytes(zmq::DONTWAIT).is_ok() {}
+        if let Err(e) = self.socket.send(message, 0) {
+            crate::warning!("Detection bus publish failed: {e}");
+        }
+    }
+}
+
+const BIRDSEYE_MODES: [&str; 5] = [
+    "continuous",
+    "motion",
+    "all_objects",
+    "alerts",
+    "detections",
+];
+
+/// The MQTT form of a camera's Birdseye modes.
+pub fn birdseye_modes_payload(modes: &[String]) -> String {
+    let active: Vec<String> = BIRDSEYE_MODES
+        .iter()
+        .filter(|m| modes.iter().any(|a| a.eq_ignore_ascii_case(m)))
+        .map(|m| m.to_ascii_uppercase())
+        .collect();
+    if active.is_empty() {
+        NO_BIRDSEYE_MODES.to_string()
+    } else {
+        active.join(",")
+    }
+}
+
+fn parse_birdseye_modes(payload: &str) -> Option<Vec<String>> {
+    if payload.trim().eq_ignore_ascii_case(NO_BIRDSEYE_MODES) {
+        return Some(Vec::new());
+    }
+    payload
+        .split(',')
+        .map(|m| {
+            let mode = m.trim().to_ascii_lowercase();
+            BIRDSEYE_MODES.contains(&mode.as_str()).then_some(mode)
+        })
+        .collect()
+}
+
+const NO_BIRDSEYE_MODES: &str = "NONE";
+
 pub struct CoreDispatcher {
-    pub config: Arc<RwLock<CoreConfig>>,
+    pub config: SharedConfig,
     pub ws: Arc<WsHub>,
     pub mqtt: RwLock<Option<MqttHandle>>,
     pub webpush: RwLock<Option<Arc<WebPushHandle>>>,
@@ -65,12 +141,12 @@ pub struct CoreDispatcher {
     profile_handler: RwLock<Option<ProfileCommandHandler>>,
     expire_push_handler: RwLock<Option<ExpirePushTokenHandler>>,
     camera_command_handler: RwLock<Option<CameraRuntimeCommandHandler>>,
-    bus: std::sync::Mutex<Option<(zmq::Context, zmq::Socket)>>,
+    bus: std::sync::Mutex<Option<BusPublisher>>,
     pub audio_activity: std::sync::Mutex<crate::audio_activity::AudioActivity>,
 }
 
 impl CoreDispatcher {
-    pub fn new(config: Arc<RwLock<CoreConfig>>) -> Arc<Self> {
+    pub fn new(config: SharedConfig) -> Arc<Self> {
         let rt_path = config.read().unwrap().runtime_state_path.clone();
         let ws = WsHub::new(config.clone());
         let snaps = CachedSnapshots {
@@ -112,19 +188,16 @@ impl CoreDispatcher {
         };
         if guard.is_none() {
             let endpoint = self.config.read().unwrap().ipc.proxy_pub.clone();
-            let ctx = zmq::Context::new();
-            let Ok(sock) = ctx.socket(zmq::PUB) else {
-                return;
-            };
-            let _ = sock.set_linger(0);
-            if let Err(e) = sock.connect(&endpoint) {
-                crate::warning!("Detection bus connect {endpoint} failed: {e}");
-                return;
+            match BusPublisher::connect(&endpoint) {
+                Ok(bus) => *guard = Some(bus),
+                Err(e) => {
+                    crate::warning!("Detection bus connect {endpoint} failed: {e}");
+                    return;
+                }
             }
-            *guard = Some((ctx, sock));
         }
-        if let Some((_, sock)) = guard.as_ref() {
-            let _ = sock.send(format!("{topic} {payload}").as_str(), 0);
+        if let Some(bus) = guard.as_mut() {
+            bus.send(&format!("{topic} {payload}"));
         }
     }
 
@@ -194,7 +267,7 @@ impl CoreDispatcher {
 
     pub fn update_config(&self, new_cfg: CoreConfig) {
         let rt_path = new_cfg.runtime_state_path.clone();
-        *self.config.write().unwrap() = new_cfg;
+        *self.config.write().unwrap() = Arc::new(new_cfg);
         *self.runtime_state.write().unwrap() = RuntimeStatePersistence::new(rt_path);
     }
 
@@ -244,15 +317,30 @@ impl CoreDispatcher {
             }
             "profile/state" => {
                 if let Some(s) = payload.as_str() {
-                    self.config.write().unwrap().active_profile = if s.is_empty() || s == "none" {
-                        None
-                    } else {
-                        Some(s.to_string())
-                    };
+                    Arc::make_mut(&mut self.config.write().unwrap()).active_profile =
+                        if s.is_empty() || s == "none" {
+                            None
+                        } else {
+                            Some(s.to_string())
+                        };
                 }
             }
             _ => {}
         }
+    }
+
+    pub fn update_job_state(&self, payload: Value) {
+        let Some(job_type) = payload.get("job_type").and_then(Value::as_str) else {
+            return;
+        };
+        let all = {
+            let mut snaps = self.snapshots.write().unwrap();
+            snaps
+                .job_state
+                .insert(job_type.to_string(), payload.clone());
+            Value::Object(snaps.job_state.clone()).to_string()
+        };
+        self.publish("job_state", Value::String(all), false, false, false);
     }
 
     /// Publish to WebSocket, MQTT (unless `local_only`), and WebPush.
@@ -494,8 +582,11 @@ impl CoreDispatcher {
         if topic == "notifications/set"
             && let Some(val_str) = payload.as_str()
         {
-            let on = val_str.eq_ignore_ascii_case("ON");
-            self.config.write().unwrap().notifications.enabled = on;
+            let Some(on) = parse_on_off_payload(&payload) else {
+                crate::warning!("Received unsupported value for {topic}: {val_str}");
+                return;
+            };
+            edit_config(&self.config, |c| c.notifications.enabled = on);
             let state = if on { "ON" } else { "OFF" };
             self.publish(
                 "notifications/state",
@@ -522,8 +613,13 @@ impl CoreDispatcher {
             let cam_name = parts[0];
             let sub_cmd = parts[1];
             let target_name = parts[2];
-            let on = parse_on_off_payload(&payload);
-            let updated = if let Some(cam) = self.config.write().unwrap().cameras.get_mut(cam_name)
+            let Some(on) = parse_on_off_payload(&payload) else {
+                crate::warning!("Received unsupported value for {topic}: {payload}");
+                return;
+            };
+            let updated = if let Some(cam) = Arc::make_mut(&mut self.config.write().unwrap())
+                .cameras
+                .get_mut(cam_name)
             {
                 let map = match sub_cmd {
                     "zone" => &mut cam.zones,
@@ -581,17 +677,19 @@ impl CoreDispatcher {
                     crate::warning!("Out-of-range value {num} for {topic}");
                     return;
                 }
-                let applied =
-                    if let Some(cam) = self.config.write().unwrap().cameras.get_mut(cam_name) {
-                        if cmd == "motion_threshold" {
-                            cam.motion_threshold = num;
-                        } else {
-                            cam.motion_contour_area = num;
-                        }
-                        true
+                let applied = if let Some(cam) = Arc::make_mut(&mut self.config.write().unwrap())
+                    .cameras
+                    .get_mut(cam_name)
+                {
+                    if cmd == "motion_threshold" {
+                        cam.motion_threshold = num;
                     } else {
-                        false
-                    };
+                        cam.motion_contour_area = num;
+                    }
+                    true
+                } else {
+                    false
+                };
                 if applied {
                     if let Some(cb) = self.camera_command_handler.read().unwrap().clone() {
                         cb(cam_name.to_string(), cmd.to_string(), json!(num));
@@ -608,44 +706,82 @@ impl CoreDispatcher {
             }
 
             if cmd == "birdseye_modes" {
-                let Some(mode_str) = payload.as_str().map(str::trim).filter(|s| !s.is_empty())
-                else {
+                let Some(modes) = payload.as_str().and_then(parse_birdseye_modes) else {
+                    crate::warning!("Invalid birdseye_modes command: {payload}");
                     return;
                 };
-                let applied =
-                    if let Some(cam) = self.config.write().unwrap().cameras.get_mut(cam_name) {
-                        cam.birdseye_mode = mode_str.to_string();
-                        true
-                    } else {
-                        false
-                    };
-                if applied {
-                    if let Some(cb) = self.camera_command_handler.read().unwrap().clone() {
-                        cb(
-                            cam_name.to_string(),
-                            cmd.to_string(),
-                            Value::String(mode_str.to_string()),
-                        );
-                    }
-                    self.publish(
-                        &format!("{cam_name}/{cmd}/state"),
-                        Value::String(mode_str.to_string()),
-                        true,
-                        false,
-                        false,
+                let state = birdseye_modes_payload(&modes);
+                match Arc::make_mut(&mut self.config.write().unwrap())
+                    .cameras
+                    .get_mut(cam_name)
+                {
+                    Some(cam) if cam.birdseye_enabled => cam.birdseye_mode = state.clone(),
+                    _ => return,
+                }
+                if let Some(cb) = self.camera_command_handler.read().unwrap().clone() {
+                    cb(
+                        cam_name.to_string(),
+                        cmd.to_string(),
+                        Value::String(modes.join(",")),
                     );
                 }
+                self.publish(
+                    &format!("{cam_name}/{cmd}/state"),
+                    Value::String(state),
+                    true,
+                    false,
+                    false,
+                );
                 return;
             }
 
-            let on = parse_on_off_payload(&payload);
+            let Some(on) = parse_on_off_payload(&payload) else {
+                crate::warning!("Received unsupported value for {topic}: {payload}");
+                return;
+            };
+            let mut motion_follows = false;
+            {
+                let cfg = self.config.read().unwrap();
+                let Some(cam) = cfg.cameras.get(cam_name) else {
+                    return;
+                };
+                let allowed = match cmd {
+                    "enabled" => cam.enabled_in_config,
+                    "recordings" => cam.record.enabled_in_config,
+                    "audio" => cam.audio.enabled_in_config,
+                    "audio_transcription" => cam.audio_transcription.enabled_in_config,
+                    "notifications" => cam.notifications.enabled_in_config,
+                    "ptz_autotracker" => cam.ptz_autotracker.enabled_in_config,
+                    "review_alerts" => cam.review_alerts.enabled_in_config,
+                    "review_detections" => cam.review_detections.enabled_in_config,
+                    "object_descriptions" => cam.object_descriptions.enabled_in_config,
+                    "review_descriptions" => cam.review_descriptions.enabled_in_config,
+                    _ => true,
+                };
+                if on && !allowed {
+                    crate::error!(
+                        "{cmd} must be enabled in the config of {cam_name} to be turned on"
+                    );
+                    return;
+                }
+                if cmd == "motion" && !on && cam.detect_enabled {
+                    crate::error!("Turning off motion is not allowed while detection is enabled");
+                    return;
+                }
+                motion_follows |= cmd == "detect" && on && !cam.motion_enabled;
+            }
             if crate::runtime_state::is_tracked_topic(cmd) {
                 self.runtime_state.read().unwrap().set(cam_name, cmd, on);
             }
-            let applied = if let Some(cam) = self.config.write().unwrap().cameras.get_mut(cam_name)
+            let applied = if let Some(cam) = Arc::make_mut(&mut self.config.write().unwrap())
+                .cameras
+                .get_mut(cam_name)
             {
                 match cmd {
-                    "detect" => cam.detect_enabled = on,
+                    "detect" => {
+                        cam.detect_enabled = on;
+                        cam.motion_enabled |= on;
+                    }
                     "enabled" => cam.enabled = on,
                     "snapshots" => cam.snapshots_enabled = on,
                     "recordings" => cam.record.enabled = on,
@@ -671,13 +807,19 @@ impl CoreDispatcher {
                     cb(cam_name.to_string(), cmd.to_string(), Value::Bool(on));
                 }
                 let state = if on { "ON" } else { "OFF" };
-                self.publish(
-                    &format!("{cam_name}/{cmd}/state"),
-                    Value::String(state.to_string()),
-                    true,
-                    false,
-                    false,
-                );
+                let mut states = vec![(format!("{cam_name}/{cmd}/state"), state)];
+                if motion_follows {
+                    states.push((format!("{cam_name}/motion/state"), "ON"));
+                }
+                if cmd == "notifications" {
+                    if let Some(push) = self.webpush.read().unwrap().clone() {
+                        push.unsuspend_notifications(cam_name);
+                    }
+                    states.push((format!("{cam_name}/notifications/suspended"), "0"));
+                }
+                for (topic, state) in states {
+                    self.publish(&topic, Value::String(state.to_string()), true, false, false);
+                }
             }
         }
     }
@@ -698,14 +840,16 @@ impl CoreDispatcher {
     }
 }
 
-fn parse_on_off_payload(payload: &Value) -> bool {
+fn parse_on_off_payload(payload: &Value) -> Option<bool> {
     match payload {
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_i64().is_some_and(|v| v != 0),
-        Value::String(s) => {
-            s.trim().eq_ignore_ascii_case("ON") || s.trim().eq_ignore_ascii_case("true")
-        }
-        _ => false,
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => n.as_i64().map(|v| v != 0),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" => Some(true),
+            "off" | "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -745,6 +889,7 @@ pub fn is_command_topic(topic: &str, cfg: &CoreConfig) -> bool {
 mod tests {
     use super::*;
     use crate::config::CameraCoreConfig;
+    use crate::config::shared_config;
 
     #[test]
     fn command_topic_matching_prevents_echo_loops() {
@@ -780,7 +925,10 @@ mod tests {
         use std::sync::Mutex;
 
         let mut cfg = CoreConfig::default();
-        let mut cam = CameraCoreConfig::default();
+        let mut cam = CameraCoreConfig {
+            birdseye_enabled: true,
+            ..Default::default()
+        };
         cam.zones.insert(
             "yard".to_string(),
             ToggleConfig {
@@ -797,7 +945,7 @@ mod tests {
         );
         cfg.cameras.insert("front".to_string(), cam);
 
-        let shared = Arc::new(RwLock::new(cfg));
+        let shared = shared_config(cfg);
         let disp = CoreDispatcher::new(shared.clone());
         let events = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
         let ev_clone = events.clone();
@@ -807,22 +955,72 @@ mod tests {
 
         disp.receive_inbound("front/motion_threshold/set", json!("42"));
         disp.receive_inbound("front/motion_contour_area/set", json!(25));
-        disp.receive_inbound("front/birdseye_modes/set", json!("motion"));
+        disp.receive_inbound("front/birdseye_modes/set", json!("MOTION,ALERTS"));
         disp.receive_inbound("front/zone/yard/set", json!("OFF"));
         disp.receive_inbound("front/motion_mask/tree/set", json!("OFF"));
 
         let g = shared.read().unwrap();
         assert_eq!(g.cameras["front"].motion_threshold, 42);
         assert_eq!(g.cameras["front"].motion_contour_area, 25);
-        assert_eq!(g.cameras["front"].birdseye_mode, "motion");
+        assert_eq!(g.cameras["front"].birdseye_mode, "MOTION,ALERTS");
         assert!(!g.cameras["front"].zones["yard"].enabled);
         assert!(!g.cameras["front"].motion_masks["tree"].enabled);
         assert_eq!(events.lock().unwrap().len(), 5);
     }
 
     #[test]
+    fn toggles_respect_the_config_and_reject_unknown_values() {
+        let mut cfg = CoreConfig {
+            runtime_state_path: std::env::temp_dir()
+                .join(format!("frigate-toggles-{}.json", std::process::id())),
+            ..CoreConfig::default()
+        };
+        let mut cam = CameraCoreConfig::default();
+        cam.record.enabled = false;
+        cam.record.enabled_in_config = false;
+        cam.detect_enabled = false;
+        cam.motion_enabled = false;
+        cfg.cameras.insert("front".to_string(), cam);
+        let shared = shared_config(cfg);
+        let disp = CoreDispatcher::new(shared.clone());
+        let front = || shared.read().unwrap().cameras["front"].clone();
+
+        disp.receive_inbound("front/recordings/set", json!("ON"));
+        assert!(!front().record.enabled);
+        disp.receive_inbound("front/detect/set", json!("ON"));
+        assert!(front().detect_enabled && front().motion_enabled);
+        disp.receive_inbound("front/detect/set", json!("garbage"));
+        assert!(front().detect_enabled);
+        disp.receive_inbound("front/motion/set", json!("OFF"));
+        assert!(front().motion_enabled);
+        disp.runtime_state.read().unwrap().clear_all();
+    }
+
+    #[test]
+    fn the_first_bus_message_arrives() {
+        let dir = std::env::temp_dir().join(format!("frigate-bus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let endpoint = |name: &str| format!("ipc://{}/{name}", dir.display());
+        let mut cfg = CoreConfig::default();
+        cfg.ipc.proxy_pub = endpoint("pub");
+        cfg.ipc.proxy_sub = endpoint("sub");
+        crate::ipc::start_detection_proxy(&cfg.ipc.proxy_pub, &cfg.ipc.proxy_sub).unwrap();
+        let sub = zmq::Context::new().socket(zmq::SUB).unwrap();
+        sub.connect(&cfg.ipc.proxy_sub).unwrap();
+        sub.set_subscribe(b"").unwrap();
+        sub.set_rcvtimeo(3000).unwrap();
+        let disp = CoreDispatcher::new(shared_config(cfg));
+        disp.publish_bus("event_metadata/test", json!([1]));
+        assert_eq!(
+            sub.recv_string(0).unwrap().unwrap(),
+            "event_metadata/test [1]"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn audio_transcription_state_stays_a_json_string() {
-        let disp = CoreDispatcher::new(Arc::new(RwLock::new(CoreConfig::default())));
+        let disp = CoreDispatcher::new(shared_config(CoreConfig::default()));
         let reply = || {
             disp.receive_inbound("audioTranscriptionState", Value::Null);
             disp.snapshots

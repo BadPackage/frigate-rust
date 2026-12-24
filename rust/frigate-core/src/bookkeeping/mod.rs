@@ -8,6 +8,7 @@ pub mod stats_store;
 pub mod storage;
 pub mod timeline;
 
+use crate::config::SharedConfig;
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 
 use crate::bookkeeping::event_cleanup::EventCleanup;
@@ -18,7 +19,6 @@ use crate::bookkeeping::review::ReviewSegmentMaintainer;
 use crate::bookkeeping::stats::StatsEmitter;
 use crate::bookkeeping::storage::StorageMaintainer;
 use crate::bookkeeping::timeline::TimelineProcessor;
-use crate::config::CoreConfig;
 use crate::db::{CoreDb, now_unix_f64};
 use crate::dispatcher::CoreDispatcher;
 use crate::guard::{StopSignal, ThreadGuard};
@@ -34,7 +34,7 @@ struct ActiveWorkers {
 /// Coordinates the database, segment report store, storage/stats services,
 /// and all 8 `ThreadGuard`-supervised bookkeeping threads.
 pub struct BookkeepingManager {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     dispatcher: Arc<CoreDispatcher>,
     db: RwLock<Option<CoreDb>>,
     reports: Arc<SegmentReportStore>,
@@ -44,7 +44,7 @@ pub struct BookkeepingManager {
 }
 
 impl BookkeepingManager {
-    pub fn new(config: Arc<RwLock<CoreConfig>>, dispatcher: Arc<CoreDispatcher>) -> Arc<Self> {
+    pub fn new(config: SharedConfig, dispatcher: Arc<CoreDispatcher>) -> Arc<Self> {
         Arc::new(Self {
             config,
             dispatcher,

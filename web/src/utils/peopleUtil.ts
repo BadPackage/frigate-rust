@@ -124,12 +124,15 @@ export type PersonVisit = {
   start: number;
   end: number;
   score: number | undefined;
-  paths: PathPoint[][];
+  paths: { path: PathPoint[]; end: number }[];
 };
 
 const SAME_VISIT_SECONDS = 300;
 
-/** The tracker splits one stay into several events, so join them again. */
+/**
+ * The tracker splits one stay into several events, so join them again. Nothing
+ * says two unknown people are the same, so those stay separate.
+ */
 export function mergeVisits(events: Event[], now: number): PersonVisit[] {
   const visits: PersonVisit[] = [];
   const latest = new Map<string, PersonVisit>();
@@ -138,10 +141,10 @@ export function mergeVisits(events: Event[], now: number): PersonVisit[] {
     const end = event.end_time ?? now;
     const path = (event.data.path_data ?? []) as PathPoint[];
     const score = name ? event.data.sub_label_score : undefined;
-    const visit = latest.get(name ?? "");
+    const visit = name ? latest.get(name) : undefined;
     if (visit && event.start_time - visit.end <= SAME_VISIT_SECONDS) {
       visit.end = Math.max(visit.end, end);
-      visit.paths.push(path);
+      visit.paths.push({ path, end });
       if (score != null) visit.score = Math.max(visit.score ?? 0, score);
       continue;
     }
@@ -151,9 +154,9 @@ export function mergeVisits(events: Event[], now: number): PersonVisit[] {
       start: event.start_time,
       end,
       score,
-      paths: [path],
+      paths: [{ path, end }],
     };
-    latest.set(name ?? "", started);
+    if (name) latest.set(name, started);
     visits.push(started);
   }
   return visits.reverse();

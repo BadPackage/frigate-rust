@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -820,6 +821,18 @@ impl Default for CameraCoreConfig {
             object_genai_enabled: false,
         }
     }
+}
+
+/// The running config. Readers clone the inner `Arc`; writers go through
+/// [`edit_config`].
+pub type SharedConfig = Arc<RwLock<Arc<CoreConfig>>>;
+
+pub fn shared_config(cfg: CoreConfig) -> SharedConfig {
+    Arc::new(RwLock::new(Arc::new(cfg)))
+}
+
+pub fn edit_config<T>(shared: &SharedConfig, edit: impl FnOnce(&mut CoreConfig) -> T) -> T {
+    edit(Arc::make_mut(&mut shared.write().unwrap()))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -16,7 +16,7 @@ use super::auth::{
     get_allowed_cameras_for_filter, random_hex, require_authenticated, require_camera_access,
     require_role,
 };
-use super::state::{ApiState, json_error, json_ok, now_ts};
+use super::state::{ApiState, json_error, json_ok, now_ts, unavailable};
 
 pub fn router() -> Router<ApiState> {
     Router::new()
@@ -194,6 +194,15 @@ fn row_to_event_json(r: &rusqlite::Row<'_>, include_thumb: bool) -> rusqlite::Re
 }
 
 #[allow(clippy::too_many_arguments)]
+fn contains_text(value: &Value, text: &str) -> bool {
+    match value {
+        Value::String(s) => s == text,
+        Value::Array(items) => items.iter().any(|v| contains_text(v, text)),
+        Value::Object(map) => map.values().any(|v| contains_text(v, text)),
+        _ => false,
+    }
+}
+
 fn matches_post_filters(
     ev: &Value,
     sub_labels: Option<&[String]>,
@@ -223,8 +232,7 @@ fn matches_post_filters(
     }
 
     if let Some(attrs) = attributes {
-        let data_s = ev.get("data").map(|v| v.to_string()).unwrap_or_default();
-        let matched = attrs.iter().any(|a| data_s.contains(a));
+        let matched = attrs.iter().any(|a| contains_text(&ev["data"], a));
         if !matched {
             return false;
         }
@@ -700,13 +708,26 @@ struct EventsSearchQuery {
     time_range: String,
     #[serde(default = "default_utc")]
     timezone: String,
+    #[serde(default, deserialize_with = "flag")]
     has_clip: Option<bool>,
+    #[serde(default, deserialize_with = "flag")]
     has_snapshot: Option<bool>,
     min_score: Option<f64>,
     max_score: Option<f64>,
     min_speed: Option<f64>,
     max_speed: Option<f64>,
     sort: Option<String>,
+}
+
+/// Reads `1`, `0`, `true` and `false`. An empty value means no filter.
+fn flag<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<bool>, D::Error> {
+    let raw = Option::<String>::deserialize(de)?.unwrap_or_default();
+    match raw.to_ascii_lowercase().as_str() {
+        "" => Ok(None),
+        "1" | "true" => Ok(Some(true)),
+        "0" | "false" => Ok(Some(false)),
+        other => Err(serde::de::Error::custom(format!("invalid flag {other}"))),
+    }
 }
 
 fn default_search_type() -> String {
@@ -716,6 +737,45 @@ fn default_search_type() -> String {
 fn default_search_limit() -> i64 {
     50
 }
+
+/// Puts thumbnail and description distances, which differ in scale, on a
+/// common one using all the distances seen so far.
+struct DistanceStats {
+    count: f64,
+    mean: f64,
+    m2: f64,
+}
+
+impl DistanceStats {
+    const fn new() -> Self {
+        Self {
+            count: 0.0,
+            mean: 0.0,
+            m2: 0.0,
+        }
+    }
+
+    fn normalize(&mut self, hits: &mut [(String, f64)], record: bool) {
+        if record {
+            for (_, distance) in hits.iter() {
+                self.count += 1.0;
+                let delta = distance - self.mean;
+                self.mean += delta / self.count;
+                self.m2 += delta * (distance - self.mean);
+            }
+        }
+        if self.count < 2.0 || self.m2 <= 0.0 {
+            return;
+        }
+        let deviation = (self.m2 / (self.count - 1.0)).sqrt();
+        for (_, distance) in hits {
+            *distance = (*distance - self.mean) / deviation;
+        }
+    }
+}
+
+static SEARCH_STATS: std::sync::Mutex<(DistanceStats, DistanceStats)> =
+    std::sync::Mutex::new((DistanceStats::new(), DistanceStats::new()));
 
 async fn search_events(
     State(state): State<ApiState>,
@@ -778,72 +838,60 @@ async fn search_events(
     let query_str = q.query.clone();
     let event_id_str = q.event_id.clone();
 
-    let hits: Vec<(String, f64, String)> = tokio::task::spawn_blocking(move || {
-        let mut results: HashMap<String, (f64, String)> = HashMap::new();
-        let search_thumbs = types.iter().any(|t| t == "thumbnail" || t == "similarity");
-        let search_descs = types.iter().any(|t| t == "description");
-
-        if search_thumbs {
-            let payload = if let Some(ref eid) = event_id_str {
-                json!({ "event_id": eid })
-            } else {
-                json!({ "query": query_str.as_deref().unwrap_or("") })
-            };
-            if let Ok(Value::Array(arr)) = emb.request("search_thumbnail", payload) {
-                for item in arr {
-                    if let Some(pair) = item.as_array()
-                        && pair.len() >= 2
-                        && let (Some(id), Some(dist)) = (pair[0].as_str(), pair[1].as_f64())
-                    {
-                        results
-                            .entry(id.to_string())
-                            .and_modify(|e| {
-                                if dist < e.0 {
-                                    *e = (dist, "thumbnail".to_string());
-                                }
-                            })
-                            .or_insert((dist, "thumbnail".to_string()));
-                    }
-                }
-            }
+    let normalize = q.event_id.is_none();
+    let results = tokio::task::spawn_blocking(move || {
+        let search = |topic: &str, payload: Value| -> Result<Vec<(String, f64)>, String> {
+            serde_json::from_value(emb.request(topic, payload)?).map_err(|e| e.to_string())
+        };
+        let query = json!({ "query": query_str.as_deref().unwrap_or("") });
+        if let Some(id) = &event_id_str {
+            let found = search("search_thumbnail", json!({ "event_id": id }))?;
+            return Ok((found, Vec::new()));
         }
-        if search_descs
-            && let Some(ref qtxt) = query_str
-            && let Ok(Value::Array(arr)) =
-                emb.request("search_description", json!({ "query": qtxt }))
-        {
-            for item in arr {
-                if let Some(pair) = item.as_array()
-                    && pair.len() >= 2
-                    && let (Some(id), Some(dist)) = (pair[0].as_str(), pair[1].as_f64())
-                {
-                    results
-                        .entry(id.to_string())
-                        .and_modify(|e| {
-                            if dist < e.0 {
-                                *e = (dist, "description".to_string());
-                            }
-                        })
-                        .or_insert((dist, "description".to_string()));
-                }
-            }
+        let has = |kind: &str| types.iter().any(|t| t == kind);
+        let mut thumbs = Vec::new();
+        let mut descriptions = Vec::new();
+        if has("thumbnail") || has("similarity") {
+            thumbs = search("search_thumbnail", query.clone())?;
         }
-        results
-            .into_iter()
-            .map(|(id, (dist, src))| (id, dist, src))
-            .collect()
+        if has("description") {
+            descriptions = search("search_description", query)?;
+        }
+        Ok::<_, String>((thumbs, descriptions))
     })
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|e| Err(e.to_string()));
+    let (mut thumbs, mut descriptions) = match results {
+        Ok(found) => found,
+        Err(e) => {
+            crate::error!("Semantic search failed: {e}");
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Semantic search is unavailable.",
+            );
+        }
+    };
+    if normalize {
+        let both = !thumbs.is_empty() && !descriptions.is_empty();
+        let mut stats = SEARCH_STATS.lock().unwrap();
+        stats.0.normalize(&mut thumbs, both);
+        stats.1.normalize(&mut descriptions, both);
+    }
+    let mut hit_map: HashMap<String, (f64, &str)> = thumbs
+        .into_iter()
+        .map(|(id, distance)| (id, (distance, "thumbnail")))
+        .collect();
+    for (id, distance) in descriptions {
+        let hit = hit_map.entry(id).or_insert((distance, "description"));
+        if distance < hit.0 {
+            *hit = (distance, "description");
+        }
+    }
 
-    if hits.is_empty() {
+    if hit_map.is_empty() {
         return Json(Vec::<Value>::new()).into_response();
     }
 
-    let hit_map: HashMap<String, (f64, String)> = hits
-        .iter()
-        .map(|(id, d, s)| (id.clone(), (*d, s.clone())))
-        .collect();
     let hit_ids: Vec<String> = hit_map.keys().cloned().collect();
     let include_thumb = q.include_thumbnails != 0;
 
@@ -1519,14 +1567,8 @@ async fn set_description(
 
 #[derive(Deserialize)]
 struct RegenerateQuery {
-    #[serde(default = "default_thumbnails")]
-    source: String,
     #[serde(default)]
     force: bool,
-}
-
-fn default_thumbnails() -> String {
-    "thumbnails".to_string()
 }
 
 async fn regenerate_description(
@@ -1577,13 +1619,7 @@ async fn regenerate_description(
         );
     }
 
-    state.dispatcher.publish_bus(
-        "event_metadata/regenerate_description",
-        json!([event_id, q.source, q.force]),
-    );
-    json_ok(format!(
-        "Event {event_id} description regeneration requested"
-    ))
+    unavailable("Generating object descriptions")
 }
 
 async fn generate_description(
@@ -1723,11 +1759,17 @@ async fn delete_events_bulk(
     .into_response()
 }
 
+fn present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::deserialize(de).map(Some)
+}
+
 #[derive(Deserialize, Default)]
 struct ManualEventCreateBody {
     sub_label: Option<String>,
     score: Option<f64>,
-    duration: Option<i64>,
+    /// `Some(None)` is an explicit null: the event stays open until it is ended.
+    #[serde(default, deserialize_with = "present")]
+    duration: Option<Option<i64>>,
     include_recording: Option<bool>,
     draw: Option<Value>,
     pre_capture: Option<i64>,
@@ -1759,7 +1801,7 @@ async fn create_manual_event(
             b.include_recording.unwrap_or(true),
             b.score.unwrap_or(0.0),
             b.sub_label,
-            b.duration.unwrap_or(30),
+            b.duration.unwrap_or(Some(30)),
             "api",
             b.draw.unwrap_or_else(|| json!({})),
             b.pre_capture,
@@ -2035,4 +2077,54 @@ async fn get_triggers_status(
         return json_error(StatusCode::NOT_FOUND, "No triggers found for camera");
     }
     Json(json!({ "success": true, "triggers": Value::Object(map) })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_flags_accept_both_spellings() {
+        let parse = |q: &str| {
+            Query::<EventsSearchQuery>::try_from_uri(&format!("http://x/?{q}").parse().unwrap())
+                .map(|q| q.0.has_clip)
+        };
+        assert_eq!(parse("has_clip=1").unwrap(), Some(true));
+        assert_eq!(parse("has_clip=0").unwrap(), Some(false));
+        assert_eq!(parse("has_clip=true").unwrap(), Some(true));
+        assert_eq!(parse("query=x").unwrap(), None);
+        assert!(parse("has_clip=2").is_err());
+    }
+
+    #[test]
+    fn a_null_duration_keeps_a_manual_event_open() {
+        let duration = |body: &str| {
+            serde_json::from_str::<ManualEventCreateBody>(body)
+                .unwrap()
+                .duration
+        };
+        assert_eq!(duration("{}"), None);
+        assert_eq!(duration(r#"{"duration": null}"#), Some(None));
+        assert_eq!(duration(r#"{"duration": 5}"#), Some(Some(5)));
+    }
+
+    #[test]
+    fn attributes_match_whole_values() {
+        let ev = json!({"data": {"color": "dark red", "attributes": [{"label": "face"}]}});
+        let matches = |attr: &str| {
+            matches_post_filters(
+                &ev,
+                None,
+                Some(&[attr.to_string()]),
+                None,
+                None,
+                "00:00,24:00",
+                &jiff::tz::TimeZone::UTC,
+            )
+        };
+        assert!(matches("dark red"));
+        assert!(matches("face"));
+        assert!(!matches("red"));
+        assert!(!matches("color"));
+    }
 }

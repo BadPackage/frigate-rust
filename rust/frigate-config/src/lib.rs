@@ -2,6 +2,8 @@
 //! config migrations, JSON Schema generation, profile manager, HTTP settings,
 //! and UI translation extraction.
 
+pub mod credentials;
+pub mod env;
 pub mod ffmpeg;
 pub mod http_settings;
 pub mod migrations;

@@ -4,6 +4,7 @@
 pub mod classifier;
 pub mod origin;
 
+use crate::config::SharedConfig;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -19,7 +20,6 @@ use futures::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::config::CoreConfig;
 use classifier::{check_ws_authorization, classify_outbound, materialize_for_client};
 use origin::origin_allowed;
 
@@ -34,14 +34,14 @@ struct ClientSlot {
 }
 
 pub struct WsHub {
-    config: Arc<RwLock<CoreConfig>>,
+    config: SharedConfig,
     clients: RwLock<HashMap<u64, ClientSlot>>,
     next_id: AtomicU64,
     inbound: RwLock<Option<InboundCallback>>,
 }
 
 impl WsHub {
-    pub fn new(config: Arc<RwLock<CoreConfig>>) -> Arc<Self> {
+    pub fn new(config: SharedConfig) -> Arc<Self> {
         Arc::new(Self {
             config,
             clients: RwLock::new(HashMap::new()),

@@ -3,13 +3,80 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-pub const REDACTED_CREDENTIAL_SENTINEL: &str = "**********";
+pub const REDACTED_CREDENTIAL_SENTINEL: &str = "__FRIGATE_SAVED_CREDENTIAL__";
 
 fn default_true() -> bool {
     true
+}
+
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+fn string_or_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StringOrList {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Option::<StringOrList>::deserialize(d)? {
+        None => Vec::new(),
+        Some(StringOrList::Many(list)) => list,
+        Some(StringOrList::One(text)) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect(),
+    })
+}
+
+fn scalar_map<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let map = Option::<BTreeMap<String, Value>>::deserialize(d)?.unwrap_or_default();
+    map.into_iter()
+        .map(|(k, v)| match v {
+            Value::String(s) => Ok((k, s)),
+            Value::Null => Ok((k, String::new())),
+            Value::Bool(_) | Value::Number(_) => Ok((k, v.to_string())),
+            _ => Err(D::Error::custom(format!("{k} must be a single value"))),
+        })
+        .collect()
+}
+
+fn proxy_role<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let role = Option::<String>::deserialize(d)?.unwrap_or_else(|| "none".to_string());
+    Ok(if role.trim().eq_ignore_ascii_case("none") {
+        "none".to_string()
+    } else {
+        role
+    })
+}
+
+fn proxy_separator<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let separator = Option::<String>::deserialize(d)?.unwrap_or_else(default_separator);
+    if separator.chars().count() != 1 {
+        return Err(D::Error::custom("separator must be exactly one character"));
+    }
+    Ok(separator)
+}
+
+fn alerts_review_tier<'de, D: Deserializer<'de>>(d: D) -> Result<ReviewTierConfig, D::Error> {
+    let mut tier = Option::<serde_json::Map<String, Value>>::deserialize(d)?.unwrap_or_default();
+    if tier.get("labels").is_none_or(Value::is_null) {
+        tier.insert("labels".to_string(), default_alert_labels().into());
+    }
+    tier.entry("cutoff_time")
+        .or_insert_with(|| default_alert_cutoff().into());
+    serde_json::from_value(Value::Object(tier)).map_err(D::Error::custom)
 }
 
 fn default_db_path() -> String {
@@ -180,7 +247,7 @@ impl Default for DatabaseConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MqttConfig {
     /// Enable MQTT integration.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     /// MQTT broker hostname or IP address.
     #[serde(default)]
@@ -307,7 +374,7 @@ pub struct ProxyHeaderMapConfig {
     #[serde(default)]
     pub role: Option<String>,
     /// Mapping from Frigate role name to accepted upstream role header values.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub role_map: HashMap<String, Vec<String>>,
 }
 
@@ -320,10 +387,10 @@ pub struct ProxyConfig {
     #[serde(default)]
     pub auth_secret: Option<String>,
     /// Default role assigned when no role header matches.
-    #[serde(default = "default_proxy_role")]
+    #[serde(default = "default_proxy_role", deserialize_with = "proxy_role")]
     pub default_role: String,
     /// Separator used when multiple roles are sent in one header.
-    #[serde(default = "default_separator")]
+    #[serde(default = "default_separator", deserialize_with = "proxy_separator")]
     pub separator: String,
 }
 
@@ -822,7 +889,7 @@ pub struct SnapshotsConfig {
     #[schemars(range(min = 0, max = 100))]
     pub quality: u8,
     /// Zones required to save a snapshot.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub required_zones: Vec<String>,
     /// Snapshot retention policy.
     #[serde(default)]
@@ -990,7 +1057,7 @@ pub struct ObjectGenAiConfig {
     #[serde(default)]
     pub prompt: Option<String>,
     /// Object labels eligible for GenAI descriptions.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub objects: Vec<String>,
     /// Extra fields preserved.
     #[serde(flatten)]
@@ -1057,7 +1124,7 @@ pub struct ReviewTierConfig {
     #[serde(default)]
     pub labels: Option<Vec<String>>,
     /// Required zones for this review tier.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub required_zones: Vec<String>,
     /// Seconds of inactivity before closing a review segment.
     #[serde(default = "default_detection_cutoff")]
@@ -1094,7 +1161,10 @@ pub struct ReviewGenAiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReviewConfig {
     /// Alert review tier settings.
-    #[serde(default = "default_alerts_review_tier")]
+    #[serde(
+        default = "default_alerts_review_tier",
+        deserialize_with = "alerts_review_tier"
+    )]
     pub alerts: ReviewTierConfig,
     /// Detection review tier settings.
     #[serde(default)]
@@ -1239,7 +1309,7 @@ pub struct AutotrackingConfig {
     #[serde(default)]
     pub return_preset: Option<String>,
     /// Required zones to trigger autotracking.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub required_zones: Vec<String>,
     /// Tracked labels for autotracking.
     #[serde(default = "default_person_track")]
@@ -1307,7 +1377,7 @@ pub struct ZoneConfig {
     #[serde(default)]
     pub coordinates: Value,
     /// Object labels restricted to this zone.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub objects: Vec<String>,
     /// Inertia frames before confirming entry.
     #[serde(default)]
@@ -1652,7 +1722,7 @@ pub struct FrigateConfig {
     #[serde(default)]
     pub webui_url: Option<String>,
     /// Environment variables to inject into Frigate processes.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "scalar_map")]
     pub environment_vars: BTreeMap<String, String>,
     /// SQLite database settings.
     #[serde(default)]
@@ -1747,60 +1817,6 @@ pub struct FrigateConfig {
     /// Extra top-level keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
-}
-
-/// Collect `FRIGATE_*` secrets from environment variables and `/run/secrets/FRIGATE_*`.
-pub fn load_frigate_vars() -> HashMap<String, String> {
-    let mut vars = HashMap::new();
-    if let Ok(rd) = std::fs::read_dir("/run/secrets") {
-        for entry in rd.flatten() {
-            if let Some(name) = entry.file_name().to_str()
-                && name.starts_with("FRIGATE_")
-                && let Ok(val) = std::fs::read_to_string(entry.path())
-            {
-                vars.insert(name.to_string(), val.trim().to_string());
-            }
-        }
-    }
-    for (k, v) in std::env::vars() {
-        if k.starts_with("FRIGATE_") {
-            vars.insert(k, v);
-        }
-    }
-    vars
-}
-
-/// Replace `{FRIGATE_*}` placeholders inside string values.
-pub fn substitute_frigate_vars(text: &str, vars: &HashMap<String, String>) -> String {
-    let re = Regex::new(r"\{(FRIGATE_[A-Za-z0-9_]+)\}").expect("valid frigate var regex");
-    re.replace_all(text, |caps: &regex::Captures<'_>| {
-        let key = &caps[1];
-        vars.get(key)
-            .cloned()
-            .unwrap_or_else(|| caps[0].to_string())
-    })
-    .into_owned()
-}
-
-fn substitute_value_vars(val: &mut Value, vars: &HashMap<String, String>) {
-    match val {
-        Value::String(s) => {
-            if s.contains("{FRIGATE_") {
-                *s = substitute_frigate_vars(s, vars);
-            }
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                substitute_value_vars(item, vars);
-            }
-        }
-        Value::Object(map) => {
-            for v in map.values_mut() {
-                substitute_value_vars(v, vars);
-            }
-        }
-        _ => {}
-    }
 }
 
 const CAMERA_INHERITED_SECTIONS: &[&str] = &[
@@ -1898,8 +1914,8 @@ impl FrigateConfig {
         if val.is_null() {
             val = Value::Object(serde_json::Map::new());
         }
-        let vars = load_frigate_vars();
-        substitute_value_vars(&mut val, &vars);
+        let vars = crate::env::load_frigate_vars(&val)?;
+        crate::env::substitute_value(&mut val, &vars)?;
         merge_global_into_cameras(&mut val);
 
         let mut cfg: FrigateConfig =
@@ -1966,6 +1982,202 @@ impl FrigateConfig {
             }
         }
 
+        for (name, camera) in &mut self.cameras {
+            camera.normalize();
+            camera.validate(name)?;
+            if let Some(profile) = camera
+                .profiles
+                .keys()
+                .find(|p| !self.profiles.contains_key(*p))
+            {
+                return Err(format!(
+                    "Camera '{name}' references profile '{profile}' which is not defined in the top-level 'profiles' section"
+                ));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+const DEFAULT_DETECT_SIZE: (u32, u32) = (1280, 720);
+
+/// The polygons in a coordinate spec: one comma separated string, a list of
+/// numbers, a list of `x,y` points, or a list of whole polygons.
+pub fn parse_polygons(coords: &Value) -> Vec<Vec<[f64; 2]>> {
+    let numbers = |s: &str| -> Vec<f64> {
+        s.split(',')
+            .map(|p| p.trim().parse::<f64>())
+            .collect::<Result<_, _>>()
+            .unwrap_or_default()
+    };
+    let lists: Vec<Vec<f64>> = match coords {
+        Value::String(s) => vec![numbers(s)],
+        Value::Array(items) if items.iter().all(Value::is_string) => {
+            let parts: Vec<Vec<f64>> = items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(numbers)
+                .collect();
+            if parts.iter().all(|p| p.len() == 2) {
+                vec![parts.concat()]
+            } else {
+                parts
+            }
+        }
+        Value::Array(items) => vec![items.iter().filter_map(Value::as_f64).collect()],
+        _ => Vec::new(),
+    };
+    lists
+        .into_iter()
+        .filter(|l| l.len() >= 6 && l.len().is_multiple_of(2))
+        .map(|l| l.as_chunks::<2>().0.to_vec())
+        .collect()
+}
+
+fn is_relative(polygon: &[[f64; 2]]) -> bool {
+    polygon.iter().flatten().all(|v| (0.0..=1.0).contains(v))
+}
+
+/// Rewrites pixel coordinates from older configs relative to the detect frame.
+/// With `clamp` off, a polygon outside the frame is left for the caller to drop.
+fn make_relative(coords: &mut Value, (width, height): (u32, u32), clamp: bool) {
+    let mut polygons = parse_polygons(coords);
+    if polygons.is_empty() || polygons.iter().all(|p| is_relative(p)) {
+        return;
+    }
+    let (w, h) = (f64::from(width), f64::from(height));
+    for polygon in polygons.iter_mut().filter(|p| !is_relative(p)) {
+        if !clamp && polygon.iter().any(|[x, y]| *x > w || *y > h) {
+            return;
+        }
+        for [x, y] in polygon {
+            *x = ((*x / w * 1000.0).round() / 1000.0).clamp(0.0, 1.0);
+            *y = ((*y / h * 1000.0).round() / 1000.0).clamp(0.0, 1.0);
+        }
+    }
+    let mut texts: Vec<String> = polygons
+        .iter()
+        .map(|p| {
+            p.iter()
+                .map(|[x, y]| format!("{x},{y}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+    *coords = if texts.len() == 1 {
+        texts.remove(0).into()
+    } else {
+        texts.into()
+    };
+}
+
+impl CameraConfig {
+    /// Fills in what a camera may leave out and modernizes old coordinates.
+    pub fn normalize(&mut self) {
+        if let [input] = self.ffmpeg.inputs.as_mut_slice() {
+            for role in ["record", "detect"] {
+                if !input.roles.iter().any(|r| r == role) {
+                    input.roles.push(role.to_string());
+                }
+            }
+        }
+        let size = match (self.detect.width, self.detect.height) {
+            (Some(width), Some(height)) if width > 0 && height > 0 => (width, height),
+            _ => DEFAULT_DETECT_SIZE,
+        };
+        (self.detect.width, self.detect.height) = (Some(size.0), Some(size.1));
+        for mask in self
+            .motion
+            .mask
+            .values_mut()
+            .chain(self.objects.mask.values_mut())
+            .chain(
+                self.objects
+                    .filters
+                    .values_mut()
+                    .flat_map(|f| f.mask.values_mut()),
+            )
+        {
+            make_relative(&mut mask.coordinates, size, false);
+        }
+        for zone in self.zones.values_mut() {
+            make_relative(&mut zone.coordinates, size, true);
+        }
+    }
+
+    fn validate(&self, name: &str) -> Result<(), String> {
+        let roles: Vec<&str> = self
+            .ffmpeg
+            .inputs
+            .iter()
+            .flat_map(|i| i.roles.iter().map(String::as_str))
+            .collect();
+        if !self.ffmpeg.inputs.is_empty() {
+            if (1..roles.len()).any(|i| roles[..i].contains(&roles[i])) {
+                return Err(format!(
+                    "Camera {name}: each input role may only be used once"
+                ));
+            }
+            if !roles.contains(&"detect") {
+                return Err(format!("Camera {name}: the detect role is required"));
+            }
+            if self.record.enabled && !roles.contains(&"record") {
+                return Err(format!(
+                    "Camera {name} has record enabled, but record is not assigned to an input"
+                ));
+            }
+            if self.record.enabled && self.record.sub.enabled && !roles.contains(&"record_sub") {
+                return Err(format!(
+                    "Camera {name} has sub stream recording enabled, but record_sub is not assigned to an input"
+                ));
+            }
+            if self.audio.enabled && !roles.contains(&"audio") {
+                return Err(format!(
+                    "Camera {name} has audio events enabled, but audio is not assigned to an input"
+                ));
+            }
+            if self.ffmpeg.inputs.iter().any(|i| {
+                ["record", "record_sub"]
+                    .iter()
+                    .all(|role| i.roles.iter().any(|r| r == role))
+            }) {
+                return Err(format!(
+                    "Camera {name} has record and record_sub assigned to the same input, which would record the same stream twice"
+                ));
+            }
+        }
+        for (tier, zones) in [
+            ("alerts", &self.review.alerts.required_zones),
+            ("detections", &self.review.detections.required_zones),
+        ] {
+            if let Some(zone) = zones.iter().find(|z| !self.zones.contains_key(*z)) {
+                return Err(format!(
+                    "Camera {name} has a required zone for {tier} {zone} that is not defined"
+                ));
+            }
+        }
+        for (zone_name, zone) in &self.zones {
+            if let Some(label) = zone
+                .objects
+                .iter()
+                .find(|o| !self.objects.track.contains(o))
+            {
+                return Err(format!(
+                    "Zone {zone_name} is configured to track {label} but that object type is not added to objects -> track"
+                ));
+            }
+        }
+        if self.onvif.autotracking.enabled && self.onvif.autotracking.required_zones.is_empty() {
+            return Err(format!(
+                "Camera {name} has autotracking enabled, required_zones must be set to at least one of the camera's zones"
+            ));
+        }
+        if self.detect.enabled && !self.motion.enabled {
+            return Err(format!(
+                "Camera {name} has motion detection disabled and object detection enabled but object detection requires motion detection"
+            ));
+        }
         Ok(())
     }
 }
@@ -1977,7 +2189,7 @@ pub fn find_config_file(config_dir: &Path) -> PathBuf {
     {
         return PathBuf::from(p);
     }
-    for name in ["config.yaml", "config.yml", "config.json"] {
+    for name in ["config.yml", "config.yaml", "config.json"] {
         let candidate = config_dir.join(name);
         if candidate.exists() {
             return candidate;
@@ -2060,5 +2272,89 @@ cameras:
             vec!["bark", "fire_alarm", "speech", "yell"]
         );
         assert!(cfg.review.genai.alerts);
+        assert!(!cfg.mqtt.enabled);
+    }
+
+    fn front(camera: &str) -> CameraConfig {
+        let yaml = format!("mqtt:\n  host: broker\ncameras:\n  front:\n{camera}");
+        let mut cfg = FrigateConfig::parse_yaml(&yaml).unwrap();
+        assert!(cfg.mqtt.enabled);
+        cfg.cameras.remove("front").unwrap()
+    }
+
+    #[test]
+    fn a_single_input_detects_and_records() {
+        for (roles, expected) in [
+            ("[]", vec!["record", "detect"]),
+            ("[detect]", vec!["detect", "record"]),
+            ("[audio]", vec!["audio", "record", "detect"]),
+        ] {
+            let cam = front(&format!(
+                "    ffmpeg:\n      inputs:\n        - path: rtsp://x/y\n          roles: {roles}\n"
+            ));
+            assert_eq!(cam.ffmpeg.inputs[0].roles, expected);
+            assert_eq!(
+                (cam.detect.width, cam.detect.height),
+                (Some(1280), Some(720))
+            );
+        }
+    }
+
+    #[test]
+    fn old_values_still_load() {
+        let cam = front(
+            r#"    detect: {width: 1000, height: 500}
+    motion:
+      mask:
+        a: {coordinates: "0,0,500,0,500,250"}
+        outside: {coordinates: "0,0,1500,0,500,250"}
+    zones:
+      porch:
+        coordinates: ["0,0", "1000,0", "1000,500"]
+        objects: person
+    review:
+      alerts:
+        required_zones: porch
+"#,
+        );
+        assert_eq!(cam.motion.mask["a"].coordinates, "0,0,0.5,0,0.5,0.5");
+        assert_eq!(cam.motion.mask["outside"].coordinates, "0,0,1500,0,500,250");
+        assert_eq!(cam.zones["porch"].coordinates, "0,0,1,0,1,1");
+        assert_eq!(cam.zones["porch"].objects, ["person"]);
+        assert_eq!(cam.review.alerts.required_zones, ["porch"]);
+        assert_eq!(
+            cam.review.alerts.labels.as_deref(),
+            Some(default_alert_labels().as_slice())
+        );
+        assert_eq!(cam.review.alerts.cutoff_time, 40.0);
+        assert_eq!(cam.review.detections.labels, None);
+    }
+
+    #[test]
+    fn contradictions_are_rejected() {
+        for camera in [
+            "    review: {alerts: {required_zones: [gone]}}",
+            "    detect: {enabled: true}\n    motion: {enabled: false}",
+            "    ffmpeg: {inputs: [{path: a, roles: [record]}, {path: b, roles: [audio]}]}",
+            "    ffmpeg: {inputs: [{path: a, roles: [detect]}, {path: b, roles: [detect]}]}",
+            "    record: {enabled: true}\n    ffmpeg: {inputs: [{path: a, roles: [detect]}, {path: b, roles: [audio]}]}",
+        ] {
+            let yaml = format!("cameras:\n  front:\n{camera}\n");
+            assert!(FrigateConfig::parse_yaml(&yaml).is_err(), "{camera}");
+        }
+    }
+
+    #[test]
+    fn a_missing_proxy_role_denies() {
+        for (yaml, role) in [
+            ("proxy: {default_role: }", "none"),
+            ("proxy: {default_role: None}", "none"),
+            ("proxy: {}", "viewer"),
+        ] {
+            assert_eq!(
+                FrigateConfig::parse_yaml(yaml).unwrap().proxy.default_role,
+                role
+            );
+        }
     }
 }

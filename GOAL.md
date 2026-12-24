@@ -27,6 +27,7 @@ Not ported yet (endpoints return 501 or a no-op instead of fake success):
 - GenAI description generation (review descriptions and summaries, object descriptions, GenAI embeddings and transcription)
 - PTZ autotracking actions from `frigate-detector` (received, not executed)
 - LPR `reprocess_plate` in `frigate-detector` (still a stub)
+- Debug replay, the chat camera watch monitor and generated examples for state classification
 
 Baseline for measuring (2026-12-13, 1 camera, before the fold-in, 10 min, `testing-scripts/footprint_baseline.py` run in the container): 26 processes, 42% CPU (main Python 10.6%, session 18.6%, detector 8.1%, embeddings 3.3%), 99 `ffprobe` + 50 `ffmpeg` spawns, API p50/p95 `/review` 7.9/9.3 ms, `/events` 7.7/10.1 ms, `/stats` 2.0/2.6 ms, `/config` 2.6/3.3 ms; anonymous RSS 4352 MB (detector 3074, main Python 418, recording 206, session 151, review 110, second `python3 -m frigate` 102, output 93, embeddings 82, ffmpeg 24, serve 26).
 

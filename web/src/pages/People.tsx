@@ -124,15 +124,7 @@ export default function People() {
     [visits, person],
   );
   const heat = useMemo(
-    () =>
-      heatmap(
-        shown.flatMap((visit) =>
-          visit.paths.map((path, i) => ({
-            path,
-            end: visit.paths[i + 1]?.[0]?.[1] ?? visit.end,
-          })),
-        ),
-      ),
+    () => heatmap(shown.flatMap((visit) => visit.paths)),
     [shown],
   );
 
@@ -327,7 +319,10 @@ type VisitPlayerProps = {
 };
 
 function VisitPlayer({ camera, visit, showPath }: VisitPlayerProps) {
-  const paths = useMemo(() => visit.paths.map(smoothPath), [visit]);
+  const paths = useMemo(
+    () => visit.paths.map(({ path }) => smoothPath(path)),
+    [visit],
+  );
   const start = visit.start - REVIEW_PADDING;
   const end = visit.end + REVIEW_PADDING;
   return (

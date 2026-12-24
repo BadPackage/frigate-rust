@@ -76,50 +76,100 @@ impl StreamSupervisor {
         }
     }
 
-    /// Push a live camera config + internal streams + output config update to
-    /// `frigate-stream session`, updating the stored startup config so any
-    /// reconnect replays the latest state.
-    pub fn sync_camera(&self, cfg: &FrigateConfig, cam_name: &str, clips_dir: &str) {
+    fn update_startup(&self, section: &str, name: &str, value: Option<Value>) {
+        if let Ok(mut config) = self.startup_config.lock()
+            && let Some(map) = config.get_mut(section).and_then(Value::as_object_mut)
+        {
+            match value {
+                Some(value) => map.insert(name.to_string(), value),
+                None => map.remove(name),
+            };
+        }
+    }
+
+    fn startup_names(&self, section: &str) -> Vec<String> {
+        self.startup_config
+            .lock()
+            .ok()
+            .and_then(|c| {
+                c.get(section)?
+                    .as_object()
+                    .map(|m| m.keys().cloned().collect())
+            })
+            .unwrap_or_default()
+    }
+
+    fn set_stream(&self, name: &str, sources: &[String]) {
+        let sources = json!(sources);
+        let unchanged = self
+            .startup_config
+            .lock()
+            .is_ok_and(|c| c["streams"].get(name) == Some(&sources));
+        if unchanged {
+            return;
+        }
+        self.update_startup("streams", name, Some(sources.clone()));
+        self.send_command(json!({"command": "stream", "name": name, "sources": sources}));
+    }
+
+    fn remove_stream(&self, name: &str) {
+        self.update_startup("streams", name, None);
+        self.send_command(json!({"command": "remove_stream", "name": name}));
+    }
+
+    /// Add, change and remove the configured restreams.
+    pub fn sync_streams(&self, cfg: &FrigateConfig) {
         let streams = build_configured_streams(cfg);
-        if let Some(cam) = cfg.cameras.get(cam_name) {
-            if !cam.ffmpeg.inputs.is_empty() {
-                let (cam_json, internal_streams) =
-                    build_camera_server_config(cam_name, cam, &streams);
-                for (sname, srcs) in &internal_streams {
-                    if let Ok(mut sc) = self.startup_config.lock()
-                        && let Some(map) = sc.get_mut("streams").and_then(Value::as_object_mut)
-                    {
-                        map.insert(sname.clone(), json!(srcs));
-                    }
-                    self.send_command(json!({
-                        "command": "stream",
-                        "name": sname,
-                        "sources": srcs,
-                    }));
-                }
-                if let Ok(mut sc) = self.startup_config.lock()
-                    && let Some(cams) = sc.get_mut("cameras").and_then(Value::as_object_mut)
-                {
-                    cams.insert(cam_name.to_string(), cam_json.clone());
-                }
+        for name in self.startup_names("streams") {
+            if !name.starts_with(INTERNAL_STREAM_PREFIX) && !streams.contains_key(&name) {
+                self.remove_stream(&name);
+            }
+        }
+        for (name, sources) in &streams {
+            self.set_stream(name, sources);
+        }
+    }
+
+    /// Push a camera and its internal streams to `frigate-stream session`, or
+    /// remove them, keeping the startup config a reconnect replays current.
+    pub fn sync_camera(&self, cfg: &FrigateConfig, cam_name: &str) {
+        let streams = build_configured_streams(cfg);
+        let built = cfg
+            .cameras
+            .get(cam_name)
+            .filter(|cam| !cam.ffmpeg.inputs.is_empty())
+            .map(|cam| build_camera_server_config(cam_name, cam, &streams));
+        let internal = built.as_ref().map(|(_, internal)| internal);
+
+        if let Some(internal) = internal {
+            for (name, sources) in internal {
+                self.set_stream(name, sources);
+            }
+        }
+        match &built {
+            Some((config, _)) => {
+                self.update_startup("cameras", cam_name, Some(config.clone()));
                 self.send_command(json!({
                     "command": "camera",
                     "name": cam_name,
-                    "config": cam_json,
+                    "config": config,
                 }));
             }
-        } else {
-            if let Ok(mut sc) = self.startup_config.lock()
-                && let Some(cams) = sc.get_mut("cameras").and_then(Value::as_object_mut)
-            {
-                cams.remove(cam_name);
+            None => {
+                self.update_startup("cameras", cam_name, None);
+                self.send_command(json!({"command": "remove_camera", "name": cam_name}));
             }
-            self.send_command(json!({
-                "command": "remove_camera",
-                "name": cam_name,
-            }));
         }
+        for name in self.startup_names("streams") {
+            if internal_stream_index(&name, cam_name).is_some()
+                && internal.is_none_or(|i| !i.contains_key(&name))
+            {
+                self.remove_stream(&name);
+            }
+        }
+    }
 
+    pub fn sync_output(&self, cfg: &FrigateConfig, clips_dir: &str) {
         let output_json = build_output_config(cfg, clips_dir);
         if let Ok(mut sc) = self.startup_config.lock() {
             sc["output"] = output_json.clone();
@@ -325,7 +375,7 @@ pub(crate) fn hwaccel_for(v: Option<&Value>) -> &'static str {
     hwaccel_for_with(v, auto_detect_hwaccel)
 }
 
-fn hwaccel_device(v: Option<&Value>) -> Option<String> {
+pub(crate) fn hwaccel_device(v: Option<&Value>) -> Option<String> {
     let parts = arg_list(v);
     let idx = parts.iter().position(|p| p == "-hwaccel_device")?;
     parts.get(idx + 1).cloned()
@@ -408,7 +458,35 @@ fn input_source(cam: &CameraConfig, index: usize) -> String {
     format!("ffmpeg:{path}")
 }
 
+fn internal_stream_index(stream: &str, camera: &str) -> Option<usize> {
+    stream
+        .strip_prefix(INTERNAL_STREAM_PREFIX)?
+        .strip_prefix(camera)?
+        .strip_prefix('_')?
+        .parse()
+        .ok()
+}
+
+fn without_exec_sources(stream: &str, sources: Vec<String>, exec_allowed: bool) -> Vec<String> {
+    if exec_allowed {
+        return sources;
+    }
+    sources
+        .into_iter()
+        .filter(|source| {
+            let blocked = frigate_config::env::is_exec_source(source);
+            if blocked {
+                error!(
+                    "Stream '{stream}' uses a source that runs a command, which is disabled by default for security. Set GO2RTC_ALLOW_ARBITRARY_EXEC=true to allow it"
+                );
+            }
+            !blocked
+        })
+        .collect()
+}
+
 fn build_configured_streams(cfg: &FrigateConfig) -> BTreeMap<String, Vec<String>> {
+    let exec_allowed = frigate_config::env::arbitrary_exec_allowed();
     let mut streams = BTreeMap::new();
     for (name, v) in &cfg.restream.streams {
         let srcs: Vec<String> = match v {
@@ -419,6 +497,7 @@ fn build_configured_streams(cfg: &FrigateConfig) -> BTreeMap<String, Vec<String>
                 .collect(),
             _ => Vec::new(),
         };
+        let srcs = without_exec_sources(name, srcs, exec_allowed);
         if !srcs.is_empty() {
             streams.insert(name.clone(), srcs);
         }
@@ -933,6 +1012,49 @@ pub fn build_stream_startup_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_sources_need_permission() {
+        let sources = || vec!["exec:sh -c id".to_string(), "rtsp://cam/s".to_string()];
+        assert_eq!(
+            without_exec_sources("s", sources(), false),
+            ["rtsp://cam/s"]
+        );
+        assert_eq!(without_exec_sources("s", sources(), true).len(), 2);
+    }
+
+    #[test]
+    fn internal_streams_match_only_their_camera() {
+        assert_eq!(internal_stream_index("_frigate_front_0", "front"), Some(0));
+        assert_eq!(
+            internal_stream_index("_frigate_front_door_0", "front"),
+            None
+        );
+    }
+
+    #[test]
+    fn removed_cameras_and_streams_leave_the_replayed_config() {
+        let parse = |yaml: &str| FrigateConfig::parse_yaml(yaml).unwrap();
+        let before = parse(
+            "go2rtc: {streams: {old: rtsp://o/1, kept: rtsp://k/1}}\ncameras:\n  front:\n    ffmpeg: {inputs: [{path: rtsp://f/1, roles: [detect]}]}\n",
+        );
+        let after = parse("go2rtc: {streams: {kept: rtsp://k/1}}\n");
+        let startup = build_stream_startup_config(
+            &before,
+            &CoreIpcConfig::default(),
+            "s",
+            "/c",
+            "/clips",
+            "/m",
+        );
+        assert!(startup["streams"].get("_frigate_front_0").is_some());
+        let reports = Arc::new(SegmentReportStore::default());
+        let sup = StreamSupervisor::new(PathBuf::from("/nonexistent"), startup, reports);
+        sup.sync_streams(&after);
+        sup.sync_camera(&after, "front");
+        assert_eq!(sup.startup_names("streams"), ["kept"]);
+        assert!(sup.startup_names("cameras").is_empty());
+    }
 
     #[test]
     fn startup_config_matches_frigate_stream_schema_and_settings() {

@@ -12,7 +12,7 @@ use crate::face::{
     FaceProcessShmParams, FaceProcessShmResult,
 };
 use crate::semantic::SemanticKind;
-use crate::state::config::DrawOptions;
+use crate::state::config::{DrawOptions, SavedSnapshot};
 use crate::whisper::{WhisperSegmentsResult, WhisperWavResult};
 
 pub const MAX_HEADER_BYTES: usize = 16 * 1024 * 1024;
@@ -161,6 +161,7 @@ pub(super) enum Request {
         #[serde(default)]
         quality: Option<u8>,
     },
+    StateRenderSnapshot(SavedSnapshot),
     StateEventThumbnail {
         event_id: String,
         ext: String,
