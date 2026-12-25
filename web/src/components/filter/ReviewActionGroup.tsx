@@ -1,9 +1,9 @@
 import { FaCircleCheck, FaCircleXmark } from "react-icons/fa6";
 import { useCallback, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Button, buttonVariants } from "../ui/button";
-import { isDesktop, isMobile } from "react-device-detect";
-import { FaCompactDisc } from "react-icons/fa";
+import { isDesktop, isMobile } from "@/utils/device";
+import { LuFolderDown } from "react-icons/lu";
 import { HiTrash } from "react-icons/hi";
 import { ReviewSegment } from "@/types/review";
 import { MAX_BATCH_EXPORT_ITEMS } from "@/types/export";
@@ -60,7 +60,7 @@ export default function ReviewActionGroup({
 
   const onToggleReviewed = useCallback(async () => {
     const ids = selectedReviews.map((review) => review.id);
-    await axios.post(`reviews/viewed`, {
+    await apiClient.post(`reviews/viewed`, {
       ids,
       reviewed: !allReviewed,
     });
@@ -70,7 +70,7 @@ export default function ReviewActionGroup({
 
   const onDelete = useCallback(() => {
     const ids = selectedReviews.map((review) => review.id);
-    axios
+    apiClient
       .post(`reviews/delete`, { ids })
       .then((resp) => {
         if (resp.status === 200) {
@@ -144,7 +144,7 @@ export default function ReviewActionGroup({
         </AlertDialogContent>
       </AlertDialog>
 
-      <div className="absolute inset-x-2 inset-y-0 flex items-center justify-between gap-2 bg-background py-2 md:left-auto">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl bg-background_alt p-1">
         <div className="mx-1 flex items-center justify-center text-sm text-muted-foreground">
           <div className="p-1">
             {t("selected", {
@@ -153,21 +153,15 @@ export default function ReviewActionGroup({
             })}
           </div>
           <div className="p-1">{"|"}</div>
-          <div
-            className="cursor-pointer p-2 text-primary hover:rounded-lg hover:bg-secondary"
-            onClick={onClearSelected}
-          >
+          <Button size="sm" variant="ghost" onClick={onClearSelected}>
             {t("button.unselect", { ns: "common" })}
-          </div>
+          </Button>
           {isMobile && selectedReviews.length < totalItems && (
             <>
               <div className="p-1">{"|"}</div>
-              <div
-                className="cursor-pointer p-2 text-primary hover:rounded-lg hover:bg-secondary"
-                onClick={onSelectAllReviews}
-              >
+              <Button size="sm" variant="ghost" onClick={onSelectAllReviews}>
                 {t("select_all", { ns: "views/events" })}
-              </div>
+              </Button>
             </>
           )}
         </div>
@@ -182,7 +176,7 @@ export default function ReviewActionGroup({
                 onClearSelected();
               }}
             >
-              <FaCompactDisc className="text-secondary-foreground" />
+              <LuFolderDown className="text-secondary-foreground" />
               {isDesktop && (
                 <div className="text-primary">
                   {t("recording.button.export")}
@@ -222,7 +216,7 @@ export default function ReviewActionGroup({
                   aria-label={t("recording.button.export")}
                   size="sm"
                 >
-                  <FaCompactDisc className="text-secondary-foreground" />
+                  <LuFolderDown className="text-secondary-foreground" />
                   {isDesktop && (
                     <div className="text-primary">
                       {t("recording.button.export")}

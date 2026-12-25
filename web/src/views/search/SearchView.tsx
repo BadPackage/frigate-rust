@@ -9,16 +9,15 @@ import { cn } from "@/lib/utils";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { SearchFilter, SearchResult, SearchSource } from "@/types/search";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isDesktop, isMobileOnly } from "react-device-detect";
+import { isDesktop, isMobileOnly } from "@/utils/device";
 import { LuImage, LuSearchX, LuText } from "react-icons/lu";
 import useSWR from "swr";
 import ExploreView from "../explore/ExploreView";
 import useKeyboardListener, {
   KeyModifiers,
 } from "@/hooks/use-keyboard-listener";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import InputWithTags from "@/components/input/InputWithTags";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { formatDateToLocaleString } from "@/utils/dateUtil";
 import SearchThumbnailFooter from "@/components/card/SearchThumbnailFooter";
 import ExploreSettings from "@/components/settings/SearchSettings";
@@ -96,8 +95,6 @@ export default function SearchView({
     { revalidateOnFocus: true },
   );
 
-  // grid
-
   const gridClassName = cn(
     "grid w-full gap-2 px-1 gap-2 lg:gap-4 md:mx-2",
     isMobileOnly && "grid-cols-2",
@@ -112,7 +109,6 @@ export default function SearchView({
     },
   );
 
-  // suggestions values
   const allowedCameras = useAllowedCameras();
 
   const allLabels = useMemo<string[]>(() => {
@@ -222,12 +218,8 @@ export default function SearchView({
     ],
   );
 
-  // detail
-
   const [selectedId, setSelectedId] = useState<string>();
   const [page, setPage] = useState<SearchTab>("snapshot");
-
-  // remove duplicate event ids
 
   const uniqueResults = useMemo(() => {
     if (!searchResults) return [];
@@ -242,15 +234,11 @@ export default function SearchView({
 
   const searchDetail = useMemo(() => {
     if (!selectedId) return undefined;
-    // summary view
     if (defaultView === "summary" && exploreEvents) {
       return exploreEvents.find((r) => r.id === selectedId);
     }
-    // grid view
     return uniqueResults.find((r) => r.id === selectedId);
   }, [selectedId, uniqueResults, exploreEvents, defaultView]);
-
-  // search interaction
 
   const [selectedObjects, setSelectedObjects] = useState<string[]>([]);
   const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -297,10 +285,7 @@ export default function SearchView({
 
   useEffect(() => {
     setSelectedObjects([]);
-    // unselect items when search term or filter changes
   }, [searchTerm, searchFilter]);
-
-  // confidence score
 
   const zScoreToConfidence = (score: number) => {
     // Normalizing is not needed for similarity searches
@@ -315,7 +300,6 @@ export default function SearchView({
     }
   };
 
-  // clear selected item when search results clear
   useEffect(() => {
     if (!searchResults && !exploreEvents) {
       setSelectedId(undefined);
@@ -326,8 +310,6 @@ export default function SearchView({
     () => searchResults != undefined || searchFilter != undefined,
     [searchResults, searchFilter],
   );
-
-  // keyboard listener
 
   const [inputFocused, setInputFocused] = useState(false);
 
@@ -413,8 +395,6 @@ export default function SearchView({
     contentRef,
   );
 
-  // scroll into view
-
   const [prevSearchDetail, setPrevSearchDetail] = useState<
     SearchResult | undefined
   >();
@@ -440,10 +420,9 @@ export default function SearchView({
       if (selectedIndex !== -1 && parent) {
         const target = parent.querySelector(".review-item-ring");
         if (target) {
-          scrollIntoView(target, {
+          scrollIntoViewIfNeeded(target, {
             block: "center",
             behavior: "smooth",
-            scrollMode: "if-needed",
           });
           target.classList.add(`outline-selected`);
           target.classList.remove("outline-transparent");
@@ -468,18 +447,15 @@ export default function SearchView({
       const parent = itemRefs.current[selectedIndex];
 
       if (selectedIndex !== -1 && parent) {
-        scrollIntoView(parent, {
+        scrollIntoViewIfNeeded(parent, {
           block: "center",
           behavior: "smooth",
-          scrollMode: "if-needed",
         });
       }
     }
     // we only want to scroll when changing the detail pane
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchDetail]);
-
-  // observer for loading more
 
   const observerTarget = useRef<HTMLDivElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
@@ -573,7 +549,7 @@ export default function SearchView({
         )}
 
         {hasExistingSearch && (
-          <ScrollArea className="w-full whitespace-nowrap lg:ml-[35%]">
+          <div className="no-scrollbar w-full min-w-0 overflow-x-auto whitespace-nowrap lg:ml-[35%]">
             <div className="flex flex-row gap-2">
               {selectedObjects.length == 0 ? (
                 <>
@@ -592,7 +568,6 @@ export default function SearchView({
                     filter={searchFilter}
                     onUpdateFilter={onUpdateFilter}
                   />
-                  <ScrollBar orientation="horizontal" className="h-0" />
                 </>
               ) : (
                 <div
@@ -611,7 +586,7 @@ export default function SearchView({
                 </div>
               )}
             </div>
-          </ScrollArea>
+          </div>
         )}
       </div>
 

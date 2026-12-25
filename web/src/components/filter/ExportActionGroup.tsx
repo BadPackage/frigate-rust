@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { Button, buttonVariants } from "../ui/button";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { HiTrash } from "react-icons/hi";
 import { LuFolderPlus, LuFolderX } from "react-icons/lu";
 import { Export, ExportCase } from "@/types/export";
@@ -100,7 +100,7 @@ export default function ExportActionGroup({
 
     const request = deleting
       ? deleteExports(ids)
-      : axios
+      : apiClient
           .post("exports/reassign", { ids, export_case_id: null })
           .then(() => {
             mutate();
@@ -165,7 +165,7 @@ export default function ExportActionGroup({
     async (caseId: string) => {
       const ids = selectedExports.map((e) => e.id);
       try {
-        await axios.post("exports/reassign", {
+        await apiClient.post("exports/reassign", {
           ids,
           export_case_id: caseId,
         });
@@ -195,11 +195,14 @@ export default function ExportActionGroup({
     async (name: string, description: string) => {
       const ids = selectedExports.map((e) => e.id);
       try {
-        const createResp = await axios.post("cases", { name, description });
+        const createResp = await apiClient.post<{ id: string }>("cases", {
+          name,
+          description,
+        });
         const newCaseId: string | undefined = createResp.data?.id;
 
         if (newCaseId) {
-          await axios.post("exports/reassign", {
+          await apiClient.post("exports/reassign", {
             ids,
             export_case_id: newCaseId,
           });
@@ -229,7 +232,6 @@ export default function ExportActionGroup({
 
   return (
     <>
-      {/* Delete confirmation dialog */}
       <AlertDialog
         open={deleteDialogOpen}
         onOpenChange={() => setDeleteDialogOpen(!deleteDialogOpen)}
@@ -255,7 +257,6 @@ export default function ExportActionGroup({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Remove from case dialog */}
       {context === "case" && (
         <AlertDialog
           open={removeDialogOpen}
@@ -311,7 +312,6 @@ export default function ExportActionGroup({
         </AlertDialog>
       )}
 
-      {/* Case picker dialog */}
       <OptionAndInputDialog
         open={casePickerOpen}
         title={t("caseDialog.title")}
@@ -326,7 +326,6 @@ export default function ExportActionGroup({
         onCreateNew={handleCreateNewCase}
       />
 
-      {/* Action bar */}
       <div className="flex w-full items-center justify-end gap-2">
         <div className="mx-1 flex items-center justify-center text-sm text-muted-foreground">
           <div className="p-1">
@@ -342,7 +341,6 @@ export default function ExportActionGroup({
         </div>
         {isAdmin && (
           <div className="flex items-center gap-1 md:gap-2">
-            {/* Add to Case / Move to Case */}
             <Button
               className="flex items-center gap-2 p-2"
               aria-label={
@@ -363,7 +361,6 @@ export default function ExportActionGroup({
               )}
             </Button>
 
-            {/* Remove from Case (case context only) */}
             {context === "case" && (
               <Button
                 className="flex items-center gap-2 p-2"
@@ -380,7 +377,6 @@ export default function ExportActionGroup({
               </Button>
             )}
 
-            {/* Delete */}
             <Button
               className="flex items-center gap-2 p-2"
               aria-label={t("button.delete", { ns: "common" })}

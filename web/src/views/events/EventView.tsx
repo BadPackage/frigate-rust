@@ -1,10 +1,20 @@
-import Logo from "@/components/Logo";
+import {
+  LuActivity,
+  LuFilm,
+  LuFolderCheck,
+  LuFolderX,
+  LuVideo,
+} from "react-icons/lu";
+import ViewHeading from "@/components/ViewHeading";
+import { Link } from "react-router-dom";
+import { resolveCameraName } from "@/hooks/use-camera-friendly-name";
 import NewReviewData from "@/components/dynamic/NewReviewData";
 import CalendarFilterButton from "@/components/filter/CalendarFilterButton";
 import ReviewActionGroup from "@/components/filter/ReviewActionGroup";
 import ReviewFilterGroup from "@/components/filter/ReviewFilterGroup";
 import PreviewThumbnailPlayer from "@/components/player/PreviewThumbnailPlayer";
 import EventReviewTimeline from "@/components/timeline/EventReviewTimeline";
+import ActivityPanel from "@/components/timeline/ActivityPanel";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { VolumeSlider } from "@/components/ui/slider";
@@ -35,8 +45,11 @@ import {
 } from "@/types/review";
 import { getChunkedTimeRange } from "@/utils/timelineUtil";
 import { isReplayCamera } from "@/utils/cameraUtil";
-import { getEndOfDayTimestamp } from "@/utils/dateUtil";
-import axios from "axios";
+import {
+  getDurationFromTimestamps,
+  getEndOfDayTimestamp,
+} from "@/utils/dateUtil";
+import apiClient from "@/api/client";
 import {
   MutableRefObject,
   useCallback,
@@ -45,8 +58,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isDesktop, isMobile, isMobileOnly } from "react-device-detect";
-import { LuFolderCheck, LuFolderX } from "react-icons/lu";
+import { isDesktop, isMobile, isMobileOnly } from "@/utils/device";
 import { MdCircle } from "react-icons/md";
 import { FiMoreVertical } from "react-icons/fi";
 import { IoMdArrowRoundBack } from "react-icons/io";
@@ -74,12 +86,12 @@ import {
 } from "@/hooks/use-camera-activity";
 import useOptimisticState from "@/hooks/use-optimistic-state";
 import { Skeleton } from "@/components/ui/skeleton";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { FilterList, LAST_24_HOURS_KEY } from "@/types/filter";
-import { GiSoundWaves } from "react-icons/gi";
+
 import useKeyboardListener from "@/hooks/use-keyboard-listener";
 import { useTimelineZoom } from "@/hooks/use-timeline-zoom";
 import { useTranslation } from "react-i18next";
@@ -151,8 +163,6 @@ export default function EventView({
   const { data: config } = useSWR<FrigateConfig>("config");
   const contentRef = useRef<HTMLDivElement | null>(null);
 
-  // review counts
-
   const reviewCounts = useMemo(() => {
     if (!reviewSummary) {
       return { alert: -1, detection: -1, significant_motion: -1 };
@@ -201,8 +211,6 @@ export default function EventView({
       description: t("empty.recordingsDisabled.description"),
     };
   }, [config, severity, t]);
-
-  // review interaction
 
   const [selectedReviews, setSelectedReviews] = useState<ReviewSegment[]>([]);
   const onSelectReview = useCallback(
@@ -276,7 +284,7 @@ export default function EventView({
         ? review.end_time + REVIEW_PADDING
         : Date.now() / 1000;
 
-      axios
+      apiClient
         .post(
           `export/${review.camera}/start/${review.start_time - REVIEW_PADDING}/end/${endTime}`,
           { playback: "realtime", image_path: review.thumb_path },
@@ -331,13 +339,27 @@ export default function EventView({
   const motionPreviewsOpen =
     severity === "significant_motion" && motionPreviewsCamera != null;
 
+  const allowedCameras = useAllowedCameras();
+  const laneCameras = useMemo(
+    () =>
+      Object.values(config?.cameras ?? {})
+        .filter(
+          (cam) =>
+            !isReplayCamera(cam.name) &&
+            allowedCameras.includes(cam.name) &&
+            cam.ui?.review !== false &&
+            (!filter?.cameras || filter.cameras.includes(cam.name)),
+        )
+        .sort((a, b) => a.ui.order - b.ui.order)
+        .map((cam) => cam.name),
+    [config?.cameras, allowedCameras, filter?.cameras],
+  );
+
   useEffect(() => {
     if (severity !== "significant_motion") {
       setMotionPreviewsCamera(null);
     }
   }, [setMotionPreviewsCamera, severity]);
-
-  // review filter info
 
   const reviewFilterList = useMemo<FilterList>(() => {
     const uniqueLabels = new Set<string>();
@@ -365,118 +387,86 @@ export default function EventView({
     <div className="flex size-full flex-col pt-2 md:py-2">
       <Toaster closeButton={true} />
       {!motionPreviewsOpen && (
-        <div className="relative mb-2 flex h-11 items-center justify-between pr-2 pl-2 md:pl-3">
-          {isMobile && (
-            <Logo className="absolute inset-x-1/2 h-8 -translate-x-1/2" />
-          )}
-          <ToggleGroup
-            className="*:rounded-md *:px-3 *:py-4"
-            type="single"
-            size="sm"
-            value={severityToggle}
-            onValueChange={(value: ReviewSeverity) =>
-              value ? setSeverityToggle(value) : null
-            } // don't allow the severity to be unselected
-          >
-            <ToggleGroupItem
-              className={cn(
-                severityToggle != "alert" && "text-muted-foreground",
-              )}
-              value="alert"
-              aria-label={t("alerts")}
-            >
-              <div
-                className={cn(
-                  "flex size-6 items-center justify-center rounded-sm text-severity_alert sm:hidden",
-                  severityToggle == "alert" ? "font-semibold" : "font-medium",
-                )}
+        <header className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-secondary-highlight px-2 pb-3 md:px-4 md:pt-1">
+          {selectedReviews.length === 0 ? (
+            <>
+              <ViewHeading
+                icon={LuFilm}
+                title={t("menu.review", { ns: "common" })}
+              />
+              <ToggleGroup
+                className="order-last w-full justify-start overflow-x-auto rounded-xl bg-background_alt p-1 ring-1 ring-secondary-highlight ring-inset xl:order-none xl:mr-auto xl:ml-4 xl:w-auto"
+                type="single"
+                size="sm"
+                value={severityToggle}
+                onValueChange={(value: ReviewSeverity) => {
+                  if (value) setSeverityToggle(value);
+                }}
               >
-                {reviewCounts.alert > -1 ? (
-                  reviewCounts.alert
-                ) : (
-                  <ActivityIndicator className="size-4" />
+                {(["alert", "detection", "significant_motion"] as const).map(
+                  (type) => {
+                    const label =
+                      type === "alert"
+                        ? t("alerts")
+                        : type === "detection"
+                          ? t("detections")
+                          : t("motion.label");
+                    const count =
+                      type === "significant_motion"
+                        ? undefined
+                        : reviewCounts[type];
+                    return (
+                      <ToggleGroupItem
+                        key={type}
+                        value={type}
+                        aria-label={label}
+                        className="flex-1 gap-1.5 rounded-lg px-2 text-xs whitespace-nowrap text-muted-foreground data-[state=on]:bg-secondary data-[state=on]:text-primary data-[state=on]:shadow-sm sm:gap-2 sm:px-4 sm:text-sm"
+                      >
+                        {type === "significant_motion" ? (
+                          <LuActivity className="size-4 text-severity_significant_motion" />
+                        ) : (
+                          <MdCircle
+                            className={cn(
+                              "size-2",
+                              type === "alert"
+                                ? "text-severity_alert"
+                                : "text-severity_detection",
+                            )}
+                          />
+                        )}
+                        {label}
+                        {count !== undefined &&
+                          (count >= 0 ? (
+                            <span className="rounded-md bg-background px-1.5 py-0.5 text-xs font-semibold tabular-nums">
+                              {count}
+                            </span>
+                          ) : (
+                            <ActivityIndicator className="size-4" />
+                          ))}
+                      </ToggleGroupItem>
+                    );
+                  },
                 )}
-              </div>
-              <div className="hidden items-center sm:flex">
-                <MdCircle className="size-2 text-severity_alert md:mr-[10px]" />
-                <div className="hidden md:flex md:flex-row md:items-center">
-                  {t("alerts")}
-                  {reviewCounts.alert > -1 ? (
-                    ` ∙ ${reviewCounts.alert}`
-                  ) : (
-                    <ActivityIndicator className="ml-2 size-4" />
-                  )}
-                </div>
-              </div>
-            </ToggleGroupItem>
-            <ToggleGroupItem
-              className={cn(
-                severityToggle != "detection" && "text-muted-foreground",
-              )}
-              value="detection"
-              aria-label={t("detections")}
-            >
-              <div
-                className={cn(
-                  "flex size-6 items-center justify-center rounded-sm text-severity_detection sm:hidden",
-                  severityToggle == "detection"
-                    ? "font-semibold"
-                    : "font-medium",
-                )}
-              >
-                {reviewCounts.detection > -1 ? (
-                  reviewCounts.detection
-                ) : (
-                  <ActivityIndicator className="size-4" />
-                )}
-              </div>
-              <div className="hidden items-center sm:flex">
-                <MdCircle className="size-2 text-severity_detection md:mr-[10px]" />
-                <div className="hidden md:flex md:flex-row md:items-center">
-                  {t("detections")}
-                  {reviewCounts.detection > -1 ? (
-                    ` ∙ ${reviewCounts.detection}`
-                  ) : (
-                    <ActivityIndicator className="ml-2 size-4" />
-                  )}
-                </div>
-              </div>
-            </ToggleGroupItem>
-            <ToggleGroupItem
-              className={cn(
-                "rounded-lg px-3 py-4",
-                severityToggle != "significant_motion" &&
-                  "text-muted-foreground",
-              )}
-              value="significant_motion"
-              aria-label={t("motion.label")}
-            >
-              <GiSoundWaves className="size-6 rotate-90 text-severity_significant_motion sm:hidden" />
-              <div className="hidden items-center sm:flex">
-                <MdCircle className="size-2 text-severity_significant_motion md:mr-[10px]" />
-                <div className="hidden md:block">{t("motion.label")}</div>
-              </div>
-            </ToggleGroupItem>
-          </ToggleGroup>
+              </ToggleGroup>
 
-          {selectedReviews.length <= 0 ? (
-            <ReviewFilterGroup
-              filters={
-                severity == "significant_motion"
-                  ? ["cameras", "date", "motionOnly"]
-                  : ["cameras", "reviewed", "date", "general"]
-              }
-              currentSeverity={severityToggle}
-              reviewSummary={reviewSummary}
-              recordingsSummary={recordingsSummary}
-              filter={filter}
-              motionOnly={motionOnly}
-              filterList={reviewFilterList}
-              showReviewed={showReviewed}
-              setShowReviewed={setShowReviewed}
-              onUpdateFilter={updateFilter}
-              setMotionOnly={setMotionOnly}
-            />
+              <ReviewFilterGroup
+                filters={
+                  severity == "significant_motion"
+                    ? ["cameras", "date", "motionOnly"]
+                    : ["cameras", "reviewed", "date", "general"]
+                }
+                currentSeverity={severityToggle}
+                reviewSummary={reviewSummary}
+                recordingsSummary={recordingsSummary}
+                filter={filter}
+                motionOnly={motionOnly}
+                filterList={reviewFilterList}
+                showReviewed={showReviewed}
+                setShowReviewed={setShowReviewed}
+                onUpdateFilter={updateFilter}
+                setMotionOnly={setMotionOnly}
+              />
+            </>
           ) : (
             <ReviewActionGroup
               selectedReviews={selectedReviews}
@@ -487,7 +477,19 @@ export default function EventView({
               pullLatestData={pullLatestData}
             />
           )}
-        </div>
+        </header>
+      )}
+
+      {severity != "significant_motion" && (
+        <ActivityPanel
+          className="mx-2 mb-3 md:mx-4"
+          cameras={laneCameras}
+          timeRange={timeRange}
+          dense={isMobile}
+          onSelect={(camera, time) =>
+            onOpenRecording({ camera, startTime: time, severity })
+          }
+        />
       )}
 
       <div
@@ -597,9 +599,8 @@ function DetectionReview({
 }: DetectionReviewProps) {
   const { t } = useTranslation(["views/events"]);
 
+  const { data: config } = useSWR<FrigateConfig>("config");
   const reviewTimelineRef = useRef<HTMLDivElement>(null);
-
-  // preview
 
   const [previewTime, setPreviewTime] = useState<number>();
 
@@ -616,8 +617,6 @@ function DetectionReview({
     },
     [previewTime, setPreviewTime],
   );
-
-  // timeline interaction
 
   const timelineDuration = useMemo(
     () => timeRange.before - timeRange.after,
@@ -747,7 +746,6 @@ function DetectionReview({
     }
 
     return true;
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentRef.current?.scrollHeight, minimapBounds]);
 
@@ -755,8 +753,6 @@ function DetectionReview({
     () => minimap.map((str) => parseFloat(str)),
     [minimap],
   );
-
-  // existing review item
 
   useEffect(() => {
     if (loading || currentItems == null || itemsToReview == undefined) {
@@ -777,16 +773,13 @@ function DetectionReview({
       `[data-start="${startTime + REVIEW_PADDING}"]`,
     );
     if (element) {
-      scrollIntoView(element, {
-        scrollMode: "if-needed",
+      scrollIntoViewIfNeeded(element, {
         behavior: "smooth",
       });
     }
     // only run when start time changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startTime]);
-
-  // keyboard
 
   useKeyboardListener(
     ["a", "r", "Escape"],
@@ -852,7 +845,7 @@ function DetectionReview({
         )}
 
         <div
-          className="grid w-full gap-2 px-1 sm:grid-cols-2 md:mx-2 md:grid-cols-3 md:gap-4 3xl:grid-cols-4"
+          className="grid w-full gap-3 px-2 sm:grid-cols-2 md:px-4 lg:grid-cols-3 lg:gap-4 3xl:grid-cols-4"
           ref={contentRef}
         >
           {!loading && currentItems
@@ -868,9 +861,9 @@ function DetectionReview({
                       alignStartDateToTimeline(value.start_time) -
                       zoomSettings.segmentDuration
                     }
-                    className="review-item relative rounded-lg"
+                    className="review-item relative min-w-0 overflow-hidden rounded-xl border border-secondary-highlight bg-background_alt"
                   >
-                    <div className="aspect-video overflow-hidden rounded-lg">
+                    <div className="aspect-video overflow-hidden">
                       <PreviewThumbnailPlayer
                         review={value}
                         allPreviews={relevantPreviews}
@@ -887,9 +880,31 @@ function DetectionReview({
                         }}
                       />
                     </div>
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                      <Link
+                        to={`/#${value.camera}`}
+                        className="flex min-w-0 items-center gap-2 font-medium hover:text-selected"
+                        title={t("menu.live.title", { ns: "common" })}
+                      >
+                        <LuVideo className="size-4 shrink-0 text-selected" />
+                        <span className="truncate smart-capitalize">
+                          {resolveCameraName(config, value.camera)}
+                        </span>
+                        <span className="sr-only">
+                          {t("menu.live.title", { ns: "common" })}
+                        </span>
+                      </Link>
+                      <span className="shrink-0 text-muted-foreground tabular-nums">
+                        {getDurationFromTimestamps(
+                          value.start_time,
+                          value.end_time ?? null,
+                          true,
+                        )}
+                      </span>
+                    </div>
                     <div
                       className={cn(
-                        "review-item-ring pointer-events-none absolute inset-0 z-10 size-full rounded-lg outline-[3px] outline-offset-[-2.8px] outline-solid",
+                        "review-item-ring pointer-events-none absolute inset-0 z-10 size-full rounded-xl outline-[3px] outline-offset-[-2.8px] outline-solid",
                         selected
                           ? `outline-severity_${value.severity} shadow-severity_${value.severity}`
                           : "outline-transparent duration-500",
@@ -1047,8 +1062,6 @@ function MotionReview({
 
   const videoPlayersRef = useRef<{ [camera: string]: PreviewController }>({});
 
-  // motion data
-
   const { alignStartDateToTimeline, alignEndDateToTimeline } = useTimelineUtils(
     {
       segmentDuration,
@@ -1076,8 +1089,6 @@ function MotionReview({
       cameras: reviewCamerasParam,
     },
   ]);
-
-  // timeline time
 
   const timeRangeSegments = useMemo(
     () => getChunkedTimeRange(timeRange.after, timeRange.before),
@@ -1120,8 +1131,6 @@ function MotionReview({
   const [scrubbing, setScrubbing] = useState(false);
   const [playing, setPlaying] = useState(false);
 
-  // move to next clip
-
   useEffect(() => {
     if (
       currentTime > currentTimeRange.before + 60 ||
@@ -1145,8 +1154,6 @@ function MotionReview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTime, timeRangeSegments]);
 
-  // playback
-
   const [playbackRate, setPlaybackRate] = useState(8);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [dimStrength, setDimStrength] = useState(82);
@@ -1160,7 +1167,6 @@ function MotionReview({
   const [isRegionFilterOpen, setIsRegionFilterOpen] = useState(false);
   const [cropToFilter, setCropToFilter] = useState(true);
 
-  // reset filter when camera changes
   useEffect(() => {
     setMotionFilterCells(new Set());
     setPendingFilterCells(new Set());

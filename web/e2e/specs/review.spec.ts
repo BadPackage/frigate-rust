@@ -80,13 +80,12 @@ test.describe("Review — filters (desktop) @critical", () => {
     await expect(review.camerasFilterTrigger).toBeVisible({ timeout: 5_000 });
     await review.camerasFilterTrigger.click();
     await expect(review.filterOverlay).toBeVisible({ timeout: 3_000 });
-    await expect(frigateApp.page.getByText("Front Door")).toBeVisible();
+    await expect(review.filterOverlay.getByText("Front Door")).toBeVisible();
   });
 
   test("closing the Cameras popover with Escape leaves body interactive", async ({
     frigateApp,
   }) => {
-    // Migrated from radix-overlay-regressions.spec.ts.
     await frigateApp.goto("/review");
     const review = new ReviewPage(frigateApp.page, true);
     await review.camerasFilterTrigger.click();
@@ -180,7 +179,6 @@ test.describe("Review — filters (desktop) @critical", () => {
     });
     await expect(showReviewedSwitch).toBeVisible({ timeout: 5_000 });
 
-    // Record initial checked state and click to toggle
     const initialChecked =
       await showReviewedSwitch.getAttribute("aria-checked");
     await showReviewedSwitch.click();
@@ -207,6 +205,26 @@ test.describe("Review — timeline (desktop) @critical", () => {
       )
       .toMatch(/[AP]M|\d+:\d+/);
   });
+});
+
+test("review timeline plays a camera from the clicked moment @high", async ({
+  frigateApp,
+}) => {
+  await frigateApp.goto("/review");
+  const page = frigateApp.page;
+  const panel = page.getByRole("region", { name: "Timeline" });
+  const lane = panel.getByRole("button", { name: "Play Backyard recordings" });
+  await expect(lane).toBeVisible();
+  const box = (await lane.boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
+  await expect(
+    page.getByRole("button", { name: "Watch this camera live" }),
+  ).toBeVisible();
+  if (!frigateApp.isMobile) {
+    await expect(
+      page.locator("span.font-semibold", { hasText: "Backyard" }),
+    ).toBeVisible();
+  }
 });
 
 test.describe("Review — mobile @critical @mobile", () => {
@@ -266,6 +284,19 @@ test.describe("Review select all @high @mobile", () => {
         },
       }),
     );
+  });
+
+  test("card opens its camera live and back returns to review", async ({
+    frigateApp,
+  }) => {
+    await frigateApp.goto("/review");
+    const page = frigateApp.page;
+    const card = page.locator(".review-item").first();
+    await expect(card.getByText("20s")).toBeVisible();
+    await card.getByRole("link", { name: /Front Door Live/i }).click();
+    await expect(page).toHaveURL(/\/#front_door$/);
+    await page.goBack();
+    await expect(card).toBeVisible();
   });
 
   test("mobile action group selects every review item", async ({

@@ -9,7 +9,7 @@ import { FaCalendarAlt } from "react-icons/fa";
 import ReviewActivityCalendar from "../overlay/ReviewActivityCalendar";
 import { DropdownMenuSeparator } from "../ui/dropdown-menu";
 import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { DateRangePicker } from "../ui/calendar-range";
 import { DateRange } from "react-day-picker";

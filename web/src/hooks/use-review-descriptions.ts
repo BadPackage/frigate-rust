@@ -1,4 +1,4 @@
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -43,7 +43,7 @@ export function useReviewDescriptions() {
 
   const generateDescription = useCallback(
     (review: ReviewSegment) => {
-      axios
+      apiClient
         .put(`review/${review.id}/regenerate_description`)
         .then(() => {
           toast.success(t("recording.genaiDescription.toast.success"), {

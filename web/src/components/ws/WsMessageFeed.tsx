@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Drawer, DrawerContent, DrawerTrigger } from "@/components/ui/drawer";
 import FilterSwitch from "@/components/filter/FilterSwitch";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { isReplayCamera } from "@/utils/cameraUtil";
 
 type TopicCategory =
@@ -179,7 +179,6 @@ export default function WsMessageFeed({
     });
   }, [messages, selectedTopics]);
 
-  // Auto-scroll logic
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
 
@@ -198,7 +197,6 @@ export default function WsMessageFeed({
 
   return (
     <div className="flex size-full flex-col">
-      {/* Toolbar */}
       <div className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-secondary p-2">
         <div className="flex flex-row flex-wrap items-center gap-1">
           <TopicFilterButton
@@ -254,7 +252,6 @@ export default function WsMessageFeed({
         </div>
       </div>
 
-      {/* Feed area */}
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
@@ -277,8 +274,6 @@ export default function WsMessageFeed({
     </div>
   );
 }
-
-// Topic Filter Button
 
 type TopicFilterButtonProps = {
   selectedTopics: TopicCategory[] | undefined;
@@ -435,8 +430,6 @@ function TopicFilterContent({
     </>
   );
 }
-
-// Camera Filter Button
 
 type WsCamerasFilterButtonProps = {
   allCameras: string[];

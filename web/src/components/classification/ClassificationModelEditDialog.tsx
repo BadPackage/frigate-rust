@@ -34,7 +34,7 @@ import { ClassificationDatasetResponse } from "@/types/classification";
 import { getTranslatedLabel } from "@/utils/i18n";
 import { isAttributeLabel } from "@/utils/modelUtil";
 import { zodResolver } from "@hookform/resolvers/zod";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -109,7 +109,6 @@ export default function ClassificationModelEditDialog({
     return [...labels].sort();
   }, [config]);
 
-  // Define form schema based on model type
   const formSchema = useMemo(() => {
     const sharedFields = {
       enabled: z.boolean(),
@@ -128,7 +127,6 @@ export default function ClassificationModelEditDialog({
         objectType: z.enum(["sub_label", "attribute"]),
       });
     } else {
-      // State model
       return z.object({
         ...sharedFields,
         motion: z.boolean(),
@@ -193,7 +191,6 @@ export default function ClassificationModelEditDialog({
     mode: "onChange",
   });
 
-  // Fetch dataset to get current classes for state models
   const { data: dataset, mutate: mutateDataset } =
     useSWR<ClassificationDatasetResponse>(
       isStateModel && open ? `classification/${model.name}/dataset` : null,
@@ -235,7 +232,6 @@ export default function ClassificationModelEditDialog({
     defaultSaveAttempts,
   ]);
 
-  // Update form with classes from dataset when loaded
   useEffect(() => {
     if (isStateModel && open && dataset?.categories) {
       const classes = Object.keys(dataset.categories).filter(
@@ -300,11 +296,9 @@ export default function ClassificationModelEditDialog({
       setIsSaving(true);
       try {
         if (isObjectModel) {
-          // object model save
           const objectData = data as ObjectFormData;
 
-          // Update the config
-          await axios.put("/config/set", {
+          await apiClient.put("/config/set", {
             requires_restart: 0,
             update_topic: `config/classification/custom/${model.name}`,
             config_data: {
@@ -329,7 +323,6 @@ export default function ClassificationModelEditDialog({
             position: "top-center",
           });
         } else {
-          // state model save
           const stateData = data as StateFormData;
 
           const stateConfig: { motion: boolean; interval?: number | null } = {
@@ -341,7 +334,7 @@ export default function ClassificationModelEditDialog({
             stateConfig.interval = null;
           }
 
-          await axios.put("/config/set", {
+          await apiClient.put("/config/set", {
             requires_restart: 0,
             update_topic: `config/classification/custom/${model.name}`,
             config_data: {
@@ -379,7 +372,7 @@ export default function ClassificationModelEditDialog({
           const renamePromises = Array.from(renameMap.entries()).map(
             async ([oldName, newName]) => {
               try {
-                await axios.put(
+                await apiClient.put(
                   `/classification/${model.name}/dataset/${oldName}/rename`,
                   {
                     new_category: newName,

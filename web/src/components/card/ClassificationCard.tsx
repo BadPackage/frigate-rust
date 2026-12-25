@@ -15,7 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isDesktop, isIOS, isMobile, isMobileOnly } from "react-device-detect";
+import { isDesktop, isIOS, isMobile, isMobileOnly } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import TimeAgo from "../dynamic/TimeAgo";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
@@ -24,7 +24,7 @@ import { LuSearch, LuInfo } from "react-icons/lu";
 import { TooltipPortal } from "@radix-ui/react-tooltip";
 import { useNavigate } from "react-router-dom";
 import { HiSquare2Stack } from "react-icons/hi2";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import { ImageShadowOverlay } from "../overlay/ImageShadowOverlay";
 import {
   Dialog,
@@ -91,8 +91,6 @@ export const ClassificationCard = forwardRef<
       return "unknown";
     }
   }, [data, threshold]);
-
-  // interaction
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -242,10 +240,9 @@ export function GroupedClassificationCard({
     }
 
     if (cardRef.current) {
-      scrollIntoView(cardRef.current, {
+      scrollIntoViewIfNeeded(cardRef.current, {
         block: "center",
         behavior: "smooth",
-        scrollMode: "if-needed",
       });
     }
 
@@ -271,8 +268,6 @@ export function GroupedClassificationCard({
       }
     };
   }, []);
-
-  // data
 
   const bestItem = useMemo<ClassificationItemData | undefined>(() => {
     let best: undefined | ClassificationItemData = undefined;

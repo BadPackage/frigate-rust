@@ -1,7 +1,7 @@
 {
   "noRecordingsFoundForThisTime": "No recordings found for this time",
-  "noPreviewFound": "No Preview Found",
-  "noPreviewFoundFor": "No Preview Found for {{cameraName}}",
+  "noPreviewFound": "No preview available",
+  "noPreviewFoundFor": "No preview available for {{cameraName}}",
   "livePlayerRequiredIOSVersion": "iOS 17.1 or greater is required for this live stream type.",
   "streamOffline": {
     "title": "Stream Offline",
@@ -38,6 +38,11 @@
         "title": "Dropped",
         "value": "{{droppedFrames}} frames"
       }
+    },
+    "bufferDelay": {
+      "title": "Player Delay:",
+      "short": "Delay",
+      "value": "{{ms}} ms"
     },
     "decodedFrames": "Decoded Frames:",
     "droppedFrameRate": "Dropped Frame Rate:",

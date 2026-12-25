@@ -56,7 +56,6 @@ datasheet
 debconf
 deci
 defragment
-devcontainer
 DEVICEMAP
 discardcorrupt
 dpkg

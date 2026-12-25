@@ -6,6 +6,7 @@
  * library selector.
  */
 
+import { PLACEHOLDER_PNG } from "../helpers/api-mocker";
 import { type Locator } from "@playwright/test";
 import { test, expect, type FrigateApp } from "../fixtures/frigate-test";
 import {
@@ -245,7 +246,6 @@ test.describe("Face Library — rename flow (desktop) @high", () => {
     const pencilBtn = aliceRow.locator("button").nth(0);
     await pencilBtn.click();
 
-    // TextEntryDialog — fill the input and confirm.
     const dialog = frigateApp.page.getByRole("dialog");
     await expect(dialog).toBeVisible({ timeout: 5_000 });
     await dialog.locator("input").first().fill("alice_renamed");
@@ -267,7 +267,9 @@ test.describe("Face Library — upload flow @high", () => {
     "Upload button has no accessible text on mobile — icon-only on narrow viewports",
   );
 
-  test("Upload button opens the upload dialog", async ({ frigateApp }) => {
+  test("Upload rejects non-images and previews a dropped image", async ({
+    frigateApp,
+  }) => {
     await frigateApp.installDefaults({ faces: basicFacesMock() });
     await frigateApp.goto("/faces");
 
@@ -290,7 +292,32 @@ test.describe("Face Library — upload flow @high", () => {
     // UploadImageDialog renders a file input + confirm button.
     const dialog = frigateApp.page.getByRole("dialog");
     await expect(dialog).toBeVisible({ timeout: 5_000 });
-    await expect(dialog.locator('input[type="file"]')).toHaveCount(1);
+    const input = dialog.locator('input[type="file"]');
+    await input.setInputFiles({
+      name: "notes.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("notes"),
+    });
+    await expect(
+      dialog.getByText("Please select an image file."),
+    ).toBeVisible();
+
+    await input.evaluate(
+      (element, bytes) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(
+          new File([new Uint8Array(bytes)], "face.png", { type: "image/png" }),
+        );
+        element.dispatchEvent(
+          new DragEvent("drop", { bubbles: true, dataTransfer: transfer }),
+        );
+      },
+      [...PLACEHOLDER_PNG],
+    );
+    await expect(dialog.locator('img[src^="blob:"]')).toBeVisible();
+    await expect(dialog.getByText("Please select an image file.")).toHaveCount(
+      0,
+    );
   });
 });
 
@@ -303,7 +330,6 @@ test.describe("FaceSelectionDialog @high", () => {
   test("reclassify dropdown selects a name and closes cleanly", async ({
     frigateApp,
   }) => {
-    // Migrated from radix-overlay-regressions.spec.ts.
     const dialog = await openGroupedFaceDialog(frigateApp);
     const triggers = dialog.locator('[aria-haspopup="menu"]');
     await expect(triggers).toHaveCount(2);
@@ -333,7 +359,6 @@ test.describe("FaceSelectionDialog @high", () => {
   test("second dropdown open accepts typeahead keyboard input", async ({
     frigateApp,
   }) => {
-    // Migrated from radix-overlay-regressions.spec.ts.
     const dialog = await openGroupedFaceDialog(frigateApp);
     const triggers = dialog.locator('[aria-haspopup="menu"]');
     await expect(triggers).toHaveCount(2);
@@ -378,7 +403,7 @@ test.describe("FaceSelectionDialog @high", () => {
     // Root cause: when the user clicks a FaceSelectionDialog menu item,
     // the modal DropdownMenu enters its exit animation (Radix's Presence
     // keeps it in the DOM with data-state="closed" until animationend).
-    // While that is in flight the classify axios resolves, SWR removes
+    // While that is in flight the classify request resolves, SWR removes
     // the image from /api/faces, the parent's map no longer renders the
     // grouped card, and React unmounts the subtree — including the still-
     // animating DropdownMenu's Presence container. DismissableLayer's
@@ -471,7 +496,6 @@ test.describe("FaceSelectionDialog @high", () => {
 
     await frigateApp.goto("/faces");
 
-    // Open the grouped detail Dialog.
     const groupedImage = frigateApp.page
       .locator('img[src*="clips/faces/train/"]')
       .first();
@@ -553,7 +577,6 @@ test.describe("Face Library — mobile @high @mobile", () => {
   test("mobile library selector dropdown closes cleanly on Escape", async ({
     frigateApp,
   }) => {
-    // Migrated from radix-overlay-regressions.spec.ts.
     await installGroupedFaces(frigateApp);
     await frigateApp.goto("/faces");
 
@@ -574,4 +597,27 @@ test.describe("Face Library — mobile @high @mobile", () => {
     await waitForBodyInteractive(frigateApp.page);
     await expectBodyInteractive(frigateApp.page);
   });
+});
+
+test("collection search and bulk selection stay scoped to the current person @high", async ({
+  frigateApp,
+}) => {
+  await frigateApp.installDefaults({
+    faces: { ...basicFacesMock(), david: [], elena: [] },
+  });
+  await frigateApp.goto("/faces");
+  const page = frigateApp.page;
+  const browser = page.getByRole("navigation", { name: "Collections" });
+  const search = browser.getByRole("searchbox");
+  await search.fill("ALi");
+  await expect(browser.getByRole("button", { name: /bob/i })).toHaveCount(0);
+  await browser.getByRole("button", { name: /alice/i }).click();
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  await expect(page.getByText("2 selected")).toBeVisible();
+  await search.clear();
+  await browser.getByRole("button", { name: /bob/i }).click();
+  await expect(page.getByText("2 selected")).toHaveCount(0);
+  await expect(
+    page.locator('section img[src*="clips/faces/bob/"]'),
+  ).toHaveCount(1);
 });

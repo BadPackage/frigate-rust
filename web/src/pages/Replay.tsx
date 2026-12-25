@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Trans, useTranslation } from "react-i18next";
 import useSWR from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import AutoUpdatingCameraImage from "@/components/camera/AutoUpdatingCameraImage";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -44,7 +44,7 @@ import WsMessageFeed from "@/components/ws/WsMessageFeed";
 import { LuExternalLink, LuInfo } from "react-icons/lu";
 import { LuSquare } from "react-icons/lu";
 import { MdReplay } from "react-icons/md";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import Logo from "@/components/Logo";
 import { Separator } from "@/components/ui/separator";
 import { useDocDomain } from "@/hooks/use-doc-domain";
@@ -154,7 +154,7 @@ export default function Replay() {
 
   const handleStop = useCallback(() => {
     setIsStopping(true);
-    axios
+    apiClient
       .post("debug_replay/stop")
       .then(() => {
         refreshStatus();
@@ -173,7 +173,6 @@ export default function Replay() {
       });
   }, [refreshStatus, t]);
 
-  // Camera activity for the replay camera
   const { data: config } = useSWR<FrigateConfig>("config", {
     revalidateOnFocus: false,
   });
@@ -184,11 +183,9 @@ export default function Replay() {
 
   const { objects } = useCameraActivity(replayCameraConfig);
 
-  // debug draw
   const containerRef = useRef<HTMLDivElement>(null);
   const [debugDraw, setDebugDraw] = useState(false);
 
-  // Format time range for display
   const timeRangeDisplay = useMemo(() => {
     if (!status?.start_time || !status?.end_time) return "";
     const start = new Date(status.start_time * 1000).toLocaleString();
@@ -196,7 +193,6 @@ export default function Replay() {
     return `${start} — ${end}`;
   }, [status]);
 
-  // Show loading state
   if (isInitializing || (isLoading && !status?.active)) {
     return (
       <div className="flex size-full items-center justify-center">
@@ -221,7 +217,7 @@ export default function Replay() {
         <Button
           variant="default"
           onClick={() => {
-            axios
+            apiClient
               .post("debug_replay/stop")
               .catch(() => {})
               .finally(() => navigate("/review"));
@@ -304,7 +300,6 @@ export default function Replay() {
     <div className="flex size-full flex-col overflow-hidden">
       <Toaster position="top-center" closeButton={true} />
 
-      {/* Top bar */}
       <div className="flex min-h-12 items-center justify-between border-b border-secondary px-2 py-2 md:min-h-16 md:px-3 md:py-3">
         {isMobile && (
           <Logo className="absolute inset-x-1/2 h-8 -translate-x-1/2" />
@@ -365,9 +360,7 @@ export default function Replay() {
         </div>
       </div>
 
-      {/* Main content */}
       <div className="flex flex-1 flex-col overflow-hidden pb-2 md:flex-row">
-        {/* Camera feed */}
         <div className="flex max-h-[40%] px-2 pt-2 md:h-dvh md:max-h-full md:w-7/12 md:grow md:px-4 md:pt-2">
           {isStopping ? (
             <div className="flex size-full items-center justify-center rounded-lg bg-background_alt">
@@ -420,7 +413,6 @@ export default function Replay() {
           )}
         </div>
 
-        {/* Side panel */}
         <div className="order-last mt-2 mb-2 flex h-full w-full flex-col overflow-hidden rounded-lg border border-secondary-foreground bg-background_alt p-2 md:order-0 md:mt-0 md:mr-2 md:mb-0 md:w-4/12">
           <div className="space-y-2 mb-5 flex flex-col">
             <Heading as="h3" className="mb-0">

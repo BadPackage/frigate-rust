@@ -1,5 +1,5 @@
 import { MutableRefObject, useEffect } from "react";
-import { isIOS } from "react-device-detect";
+import { isIOS } from "@/utils/device";
 
 export default function useContextMenu(
   ref: MutableRefObject<HTMLDivElement | null>,

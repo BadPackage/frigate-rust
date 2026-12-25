@@ -48,7 +48,10 @@
   "recordings": {
     "documentTitle": "Recordings - Frigate",
     "invalidSharedLink": "Unable to open timestamped recording link due to parsing error.",
-    "invalidSharedCamera": "Unable to open timestamped recording link due to an unknown or unauthorized camera."
+    "invalidSharedCamera": "Unable to open timestamped recording link due to an unknown or unauthorized camera.",
+    "live": "Live",
+    "goLive": "Watch this camera live",
+    "backToRecordings": "Back to recordings"
   },
   "calendarFilter": {
     "last24Hours": "Last 24 Hours"
@@ -92,5 +95,12 @@
     "crop": "Crop to filter",
     "cropAria": "Toggle cropping previews to the filtered areas",
     "cropDesc": "Zoom previews into the selected filter areas instead of showing the full frame."
+  },
+  "lanes": {
+    "title": "Timeline",
+    "hint": "Click anywhere on a camera to play its recording from that moment",
+    "jump": "Play recordings from this time",
+    "play_short": "Play",
+    "play": "Play {{camera}} recordings"
   }
 }

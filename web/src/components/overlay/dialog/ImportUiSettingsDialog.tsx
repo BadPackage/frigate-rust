@@ -11,7 +11,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { LuFileJson, LuInfo, LuTriangleAlert } from "react-icons/lu";
-import { isMobileOnly } from "react-device-detect";
+import { isMobileOnly } from "@/utils/device";
 import FilterSwitch from "@/components/filter/FilterSwitch";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import {

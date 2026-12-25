@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useState } from "react";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 
 type AttributeSelectDialogProps = {
@@ -47,7 +47,6 @@ export default function AttributeSelectDialog({
   }, [open, selectedAttributes]);
 
   const handleSave = useCallback(() => {
-    // Convert from model->attribute map to flat list of attributes
     const attributes = Object.values(internalSelection).filter(
       (attr): attr is string => attr !== null,
     );
@@ -57,11 +56,9 @@ export default function AttributeSelectDialog({
   const handleToggle = useCallback((modelName: string, attribute: string) => {
     setInternalSelection((prev) => {
       const currentSelection = prev[modelName];
-      // If clicking the currently selected attribute, deselect it
       if (currentSelection === attribute) {
         return { ...prev, [modelName]: null };
       }
-      // Otherwise, select this attribute for this model
       return { ...prev, [modelName]: attribute };
     });
   }, []);

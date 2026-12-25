@@ -20,7 +20,7 @@ import { MotionMaskFormValuesType, Polygon } from "@/types/canvas";
 import useSWR from "swr";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { flattenPoints, interpolatePoints } from "@/utils/canvasUtil";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import ActivityIndicator from "../indicators/activity-indicator";
 import { Link } from "react-router-dom";
@@ -143,7 +143,6 @@ export default function MotionMaskEditPane({
           if (polygon?.name && value === polygon.name) {
             return true;
           }
-          // Check if mask ID already exists
           const existingMaskIds = Object.keys(cameraConfig?.motion.mask || {});
           return !existingMaskIds.includes(value);
         },
@@ -194,14 +193,12 @@ export default function MotionMaskEditPane({
       const editingMask = polygon.name.length > 0;
       const renamingMask = editingMask && maskId !== polygon.name;
 
-      // Build the new mask configuration
       const maskConfig = {
         friendly_name: friendly_name,
         enabled: enabled,
         coordinates: coordinates,
       };
 
-      // Build config path based on profile mode
       const motionMaskPath = editingProfile
         ? {
             profiles: {
@@ -219,7 +216,7 @@ export default function MotionMaskEditPane({
           : `cameras.${polygon.camera}.motion.mask.${polygon.name}`;
 
         try {
-          await axios.put(`config/set?${deleteQueryPath}`, {
+          await apiClient.put(`config/set?${deleteQueryPath}`, {
             requires_restart: 0,
           });
         } catch {
@@ -235,8 +232,7 @@ export default function MotionMaskEditPane({
         ? undefined
         : `config/cameras/${polygon.camera}/motion`;
 
-      // Save the new/updated mask using JSON body
-      axios
+      apiClient
         .put("config/set", {
           config_data: {
             cameras: {

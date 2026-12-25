@@ -1,8 +1,8 @@
 import { cn } from "@/lib/utils";
 import { LogSeverity } from "@/types/log";
-import { ReactNode, useMemo } from "react";
-import { isIOS } from "react-device-detect";
-import { AnimatePresence, motion } from "framer-motion";
+import { ReactNode } from "react";
+import { isIOS } from "@/utils/device";
+import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { useTranslation } from "react-i18next";
 
 type ChipProps = {
@@ -18,31 +18,27 @@ export default function Chip({
   in: inProp = true,
   onClick,
 }: ChipProps) {
+  if (!useAnimatedPresence(inProp, 500)) return null;
   return (
-    <AnimatePresence>
-      {inProp && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.5, ease: "easeInOut" }}
-          className={cn(
-            "flex items-center rounded-2xl px-2 py-1.5",
-            className,
-            !isIOS && "z-10",
-          )}
-          onClick={(e) => {
-            e.stopPropagation();
-
-            if (onClick) {
-              onClick();
-            }
-          }}
-        >
-          {children}
-        </motion.div>
+    <div
+      className={cn(
+        "flex items-center rounded-2xl px-2 py-1.5 duration-500 ease-in-out",
+        inProp
+          ? "animate-in fade-in"
+          : "pointer-events-none animate-out fill-mode-forwards fade-out",
+        className,
+        !isIOS && "z-10",
       )}
-    </AnimatePresence>
+      onClick={(e) => {
+        e.stopPropagation();
+
+        if (onClick) {
+          onClick();
+        }
+      }}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -52,31 +48,25 @@ type LogChipProps = {
 };
 export function LogChip({ severity, onClickSeverity }: LogChipProps) {
   const { t } = useTranslation(["views/settings"]);
-  const severityClassName = useMemo(() => {
-    switch (severity) {
-      case "info":
-        return "text-primary/60 bg-secondary hover:bg-secondary/60";
-      case "warning":
-        return "text-warning-foreground bg-warning hover:bg-warning/80";
-      case "error":
-        return "text-destructive-foreground bg-destructive hover:bg-destructive/80";
-    }
-  }, [severity]);
-
+  const Tag = onClickSeverity ? "button" : "span";
   return (
-    <div className="min-w-16 lg:min-w-20">
-      <span
-        className={`rounded-md px-1 py-px text-xs smart-capitalize ${onClickSeverity ? "cursor-pointer" : ""} ${severityClassName}`}
-        onClick={(e) => {
-          e.stopPropagation();
-
-          if (onClickSeverity) {
-            onClickSeverity();
-          }
-        }}
-      >
-        {t(`logger.logLevel.${severity}`, { ns: "views/settings" })}
-      </span>
-    </div>
+    <Tag
+      className={cn(
+        "rounded px-1.5 py-0.5 text-xs font-medium",
+        severity === "error"
+          ? "bg-red-500/10 text-red-700 dark:text-red-300"
+          : severity === "warning"
+            ? "bg-amber-500/10 text-amber-800 dark:text-amber-300"
+            : severity === "info"
+              ? "bg-selected/10 text-selected"
+              : "bg-secondary text-muted-foreground",
+      )}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClickSeverity?.();
+      }}
+    >
+      {t(`logger.logLevel.${severity}`)}
+    </Tag>
   );
 }

@@ -34,7 +34,7 @@ import {
 import { Shield, User } from "lucide-react";
 import { LuCheck, LuX, LuEye, LuEyeOff } from "react-icons/lu";
 import { useTranslation } from "react-i18next";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { cn } from "@/lib/utils";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { getPasswordRequirements } from "@/utils/passwordUtil";
@@ -112,7 +112,6 @@ export default function CreateUserDialog({
     setIsLoading(false);
   };
 
-  // Check if passwords match for real-time feedback
   const password = form.watch("password");
   const confirmPassword = form.watch("confirmPassword");
   const passwordsMatch = password === confirmPassword;

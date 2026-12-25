@@ -30,14 +30,14 @@ import {
   LuTrash2,
 } from "react-icons/lu";
 import CloneCameraDialog from "@/components/settings/CloneCameraDialog";
-import { Reorder, useDragControls } from "framer-motion";
+import { ReorderList, ReorderHandle } from "@/components/ui/reorder";
 import { Link } from "react-router-dom";
 import { useDocDomain } from "@/hooks/use-doc-domain";
 import { CameraNameLabel } from "@/components/camera/FriendlyNameLabel";
 import { Trans } from "react-i18next";
 import { useEnabledState, useRestart } from "@/api/ws";
 import { Label } from "@/components/ui/label";
-import axios from "axios";
+import apiClient from "@/api/client";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import RestartDialog from "@/components/overlay/dialog/RestartDialog";
 import RestartRequiredIndicator from "@/components/indicators/RestartRequiredIndicator";
@@ -124,10 +124,6 @@ export default function CameraManagementView({
   // Diverges from config during a drag and while the save is in flight.
   const [orderedCameras, setOrderedCameras] =
     useState<string[]>(enabledCameras);
-  const orderedCamerasRef = useRef(orderedCameras);
-  useEffect(() => {
-    orderedCamerasRef.current = orderedCameras;
-  }, [orderedCameras]);
 
   useEffect(() => {
     setOrderedCameras((prev) => {
@@ -154,51 +150,57 @@ export default function CameraManagementView({
     };
   }, []);
 
-  const handleReorderDragEnd = useCallback(async () => {
-    const current = orderedCamerasRef.current;
-    if (
-      current.length === enabledCameras.length &&
-      current.every((cam, i) => cam === enabledCameras[i])
-    ) {
-      return;
-    }
+  const handleReorderDragEnd = useCallback(
+    async (current: string[]) => {
+      setOrderedCameras(current);
+      if (
+        current.length === enabledCameras.length &&
+        current.every((cam, i) => cam === enabledCameras[i])
+      ) {
+        return;
+      }
 
-    const cameraUpdates: Record<string, { ui: { order: number } }> = {};
-    current.forEach((cam, i) => {
-      cameraUpdates[cam] = { ui: { order: i * 10 } };
-    });
-
-    if (reorderSavedTimerRef.current) {
-      clearTimeout(reorderSavedTimerRef.current);
-      reorderSavedTimerRef.current = null;
-    }
-    setReorderSaveStatus("saving");
-
-    try {
-      await axios.put("config/set", {
-        requires_restart: 0,
-        config_data: { cameras: cameraUpdates },
+      const cameraUpdates: Record<string, { ui: { order: number } }> = {};
+      current.forEach((cam, i) => {
+        cameraUpdates[cam] = { ui: { order: i * 10 } };
       });
-      await updateConfig();
-      setReorderSaveStatus("saved");
-      reorderSavedTimerRef.current = setTimeout(() => {
-        setReorderSaveStatus("idle");
+
+      if (reorderSavedTimerRef.current) {
+        clearTimeout(reorderSavedTimerRef.current);
         reorderSavedTimerRef.current = null;
-      }, REORDER_SAVED_INDICATOR_MS);
-    } catch (error) {
-      setOrderedCameras(enabledCameras);
-      setReorderSaveStatus("idle");
-      const errorMessage =
-        axios.isAxiosError(error) &&
-        (error.response?.data?.message || error.response?.data?.detail)
-          ? error.response?.data?.message || error.response?.data?.detail
-          : t("toast.save.error.noMessage", { ns: "common" });
+      }
+      setReorderSaveStatus("saving");
 
-      toast.error(t("toast.save.error.title", { errorMessage, ns: "common" }), {
-        position: "top-center",
-      });
-    }
-  }, [enabledCameras, updateConfig, t]);
+      try {
+        await apiClient.put("config/set", {
+          requires_restart: 0,
+          config_data: { cameras: cameraUpdates },
+        });
+        await updateConfig();
+        setReorderSaveStatus("saved");
+        reorderSavedTimerRef.current = setTimeout(() => {
+          setReorderSaveStatus("idle");
+          reorderSavedTimerRef.current = null;
+        }, REORDER_SAVED_INDICATOR_MS);
+      } catch (error) {
+        setOrderedCameras(enabledCameras);
+        setReorderSaveStatus("idle");
+        const errorMessage =
+          apiClient.isApiError(error) &&
+          (error.response?.data?.message || error.response?.data?.detail)
+            ? error.response?.data?.message || error.response?.data?.detail
+            : t("toast.save.error.noMessage", { ns: "common" });
+
+        toast.error(
+          t("toast.save.error.title", { errorMessage, ns: "common" }),
+          {
+            position: "top-center",
+          },
+        );
+      }
+    },
+    [enabledCameras, updateConfig, t],
+  );
 
   const disabledCameras = useMemo(() => {
     if (config) {
@@ -310,11 +312,9 @@ export default function CameraManagementView({
                   <div className="space-y-1.5 max-w-md">
                     <div className="space-y-3 rounded-lg bg-secondary p-4">
                       {orderedCameras.length > 0 && (
-                        <Reorder.Group
-                          as="div"
-                          axis="y"
+                        <ReorderList
                           values={orderedCameras}
-                          onReorder={setOrderedCameras}
+                          onReorder={handleReorderDragEnd}
                           className="space-y-2"
                         >
                           {orderedCameras.map((camera) => (
@@ -322,11 +322,10 @@ export default function CameraManagementView({
                               key={camera}
                               camera={camera}
                               onConfigChanged={updateConfig}
-                              onDragEnd={handleReorderDragEnd}
                               setRestartDialogOpen={setRestartDialogOpen}
                             />
                           ))}
-                        </Reorder.Group>
+                        </ReorderList>
                       )}
                       {orderedCameras.length > 0 &&
                         disabledCameras.length > 0 && (
@@ -442,37 +441,27 @@ function ReorderSaveStatusIndicator({
 type ActiveCameraRowProps = {
   camera: string;
   onConfigChanged: () => Promise<unknown>;
-  onDragEnd: () => void;
   setRestartDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
 };
 
 function ActiveCameraRow({
   camera,
   onConfigChanged,
-  onDragEnd,
   setRestartDialogOpen,
 }: ActiveCameraRowProps) {
   const { t } = useTranslation(["views/settings"]);
-  const controls = useDragControls();
 
   return (
-    <Reorder.Item
-      as="div"
-      value={camera}
-      dragListener={false}
-      dragControls={controls}
-      onDragEnd={onDragEnd}
-      className="flex flex-row items-center justify-between"
-    >
+    <div className="flex flex-row items-center justify-between">
       <div className="flex items-center gap-1">
-        <button
+        <ReorderHandle
           type="button"
-          onPointerDown={(e) => controls.start(e)}
+          value={camera}
           className="-ml-1 cursor-grab touch-none rounded-sm p-1 text-muted-foreground hover:text-primary active:cursor-grabbing"
           aria-label={t("cameraManagement.streams.reorderHandle")}
         >
           <LuGripVertical className="size-4" />
-        </button>
+        </ReorderHandle>
         <CameraNameLabel camera={camera} />
         <CameraDetailsEditor
           cameraName={camera}
@@ -485,7 +474,7 @@ function ActiveCameraRow({
         onConfigChanged={onConfigChanged}
         setRestartDialogOpen={setRestartDialogOpen}
       />
-    </Reorder.Item>
+    </div>
   );
 }
 
@@ -574,7 +563,7 @@ function CameraStatusSelect({
       if (newStatus === "on" && isDisabledInConfig) {
         setIsSaving(true);
         try {
-          await axios.put("config/set", {
+          await apiClient.put("config/set", {
             requires_restart: 1,
             config_data: {
               cameras: { [cameraName]: { enabled: true } },
@@ -599,7 +588,7 @@ function CameraStatusSelect({
           );
         } catch (error) {
           const errorMessage =
-            axios.isAxiosError(error) &&
+            apiClient.isApiError(error) &&
             (error.response?.data?.message || error.response?.data?.detail)
               ? error.response?.data?.message || error.response?.data?.detail
               : t("toast.save.error.noMessage", { ns: "common" });
@@ -620,7 +609,7 @@ function CameraStatusSelect({
           // disable so the camera stops working without waiting for
           // a restart. The config write below makes the change durable.
           sendEnabled("OFF");
-          await axios.put("config/set", {
+          await apiClient.put("config/set", {
             requires_restart: 0,
             config_data: {
               cameras: { [cameraName]: { enabled: false } },
@@ -642,7 +631,7 @@ function CameraStatusSelect({
           );
         } catch (error) {
           const errorMessage =
-            axios.isAxiosError(error) &&
+            apiClient.isApiError(error) &&
             (error.response?.data?.message || error.response?.data?.detail)
               ? error.response?.data?.message || error.response?.data?.detail
               : t("toast.save.error.noMessage", { ns: "common" });
@@ -770,7 +759,6 @@ function CameraDetailsEditor({
     },
   });
 
-  // Reset form values from config whenever the dialog is opened.
   useEffect(() => {
     if (open) {
       form.reset({
@@ -823,7 +811,7 @@ function CameraDetailsEditor({
       setIsSaving(true);
 
       try {
-        await axios.put("config/set", {
+        await apiClient.put("config/set", {
           requires_restart: 0,
           config_data: {
             cameras: {
@@ -840,7 +828,7 @@ function CameraDetailsEditor({
         });
       } catch (error) {
         const errorMessage =
-          axios.isAxiosError(error) &&
+          apiClient.isApiError(error) &&
           (error.response?.data?.message || error.response?.data?.detail)
             ? error.response?.data?.message || error.response?.data?.detail
             : t("toast.save.error.noMessage", { ns: "common" });
@@ -1067,7 +1055,7 @@ function CameraTypeSection({
       setSavingCamera(camera);
       try {
         const typeValue = value === "lpr" ? "lpr" : null;
-        await axios.put("config/set", {
+        await apiClient.put("config/set", {
           requires_restart: 1,
           config_data: {
             cameras: {
@@ -1102,7 +1090,7 @@ function CameraTypeSection({
         );
       } catch (error) {
         const errorMessage =
-          axios.isAxiosError(error) &&
+          apiClient.isApiError(error) &&
           (error.response?.data?.message || error.response?.data?.detail)
             ? error.response?.data?.message || error.response?.data?.detail
             : t("toast.save.error.noMessage", { ns: "common" });
@@ -1273,7 +1261,7 @@ function ProfileCameraEnableSection({
                 },
               };
 
-        await axios.put("config/set", {
+        await apiClient.put("config/set", {
           requires_restart: 0,
           config_data: configData,
         });

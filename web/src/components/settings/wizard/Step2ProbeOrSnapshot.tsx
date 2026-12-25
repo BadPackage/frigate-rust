@@ -2,7 +2,7 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { useState, useCallback, useEffect } from "react";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import type {
   WizardFormData,
@@ -59,10 +59,13 @@ export default function Step2ProbeOrSnapshot({
       setStatus?: (s: string) => void,
     ): Promise<TestResult> => {
       try {
-        const probeResponse = await axios.get("ffprobe", {
-          params: { paths: uri, detailed: true },
-          timeout: 10000,
-        });
+        const probeResponse = await apiClient.get<FfprobeResponse[]>(
+          "ffprobe",
+          {
+            params: { paths: uri, detailed: true },
+            timeout: 10000,
+          },
+        );
 
         let probeData: FfprobeResponse | null = null;
         if (
@@ -131,11 +134,14 @@ export default function Step2ProbeOrSnapshot({
             setStatus(t("cameraWizard.step2.testing.fetchingSnapshot"));
           }
           try {
-            const snapshotResponse = await axios.get("ffprobe/snapshot", {
-              params: { url: uri },
-              responseType: "blob",
-              timeout: 10000,
-            });
+            const snapshotResponse = await apiClient.get<Blob>(
+              "ffprobe/snapshot",
+              {
+                params: { url: uri },
+                responseType: "blob",
+                timeout: 10000,
+              },
+            );
             const snapshotBlob = snapshotResponse.data;
             snapshotBase64 = await new Promise<string>((resolve) => {
               const reader = new FileReader();
@@ -158,14 +164,14 @@ export default function Step2ProbeOrSnapshot({
 
         return streamTestResult;
       } catch (err) {
-        const axiosError = err as {
+        const apiError = err as {
           response?: { data?: { message?: string; detail?: string } };
           message?: string;
         };
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
-          axiosError.message ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
+          apiError.message ||
           "Connection failed";
         return { success: false, error: errorMessage };
       }
@@ -184,7 +190,7 @@ export default function Step2ProbeOrSnapshot({
     setProbeResult(null);
 
     try {
-      const response = await axios.get("/onvif/probe", {
+      const response = await apiClient.get<OnvifProbeResponse>("/onvif/probe", {
         params: {
           host: wizardData.host,
           port: wizardData.onvifPort ?? 80,
@@ -198,7 +204,6 @@ export default function Step2ProbeOrSnapshot({
 
       if (response.data && response.data.success) {
         setProbeResult(response.data);
-        // Extract candidate URLs and pass to wizardData
         const candidateUris = (response.data.rtsp_candidates || [])
           .filter((c: { source: string }) => c.source === "GetStreamUri")
           .map((c: { uri: string }) => c.uri);
@@ -233,14 +238,14 @@ export default function Step2ProbeOrSnapshot({
         setProbeError(response.data?.message || "Probe failed");
       }
     } catch (error) {
-      const axiosError = error as {
+      const apiError = error as {
         response?: { data?: { message?: string; detail?: string } };
         message?: string;
       };
       const errorMessage =
-        axiosError.response?.data?.message ||
-        axiosError.response?.data?.detail ||
-        axiosError.message ||
+        apiError.response?.data?.message ||
+        apiError.response?.data?.detail ||
+        apiError.message ||
         "Failed to probe camera";
       setProbeError(errorMessage);
       toast.error(t("cameraWizard.step2.probeFailed", { error: errorMessage }));
@@ -420,14 +425,14 @@ export default function Step2ProbeOrSnapshot({
           }
         }
       } catch (error) {
-        const axiosError = error as {
+        const apiError = error as {
           response?: { data?: { message?: string; detail?: string } };
           message?: string;
         };
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
-          axiosError.message ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
+          apiError.message ||
           "Connection failed";
         setTestResult({
           success: false,
@@ -454,7 +459,6 @@ export default function Step2ProbeOrSnapshot({
     onNext();
   }, [onNext]);
 
-  // Auto-start probe or test when step loads
   const [hasStarted, setHasStarted] = useState(false);
 
   useEffect(() => {
@@ -472,7 +476,6 @@ export default function Step2ProbeOrSnapshot({
   return (
     <div className="space-y-6">
       {probeMode ? (
-        // Probe mode: show probe results directly
         <>
           {probeResult && (
             <div className="space-y-4">
@@ -507,7 +510,6 @@ export default function Step2ProbeOrSnapshot({
           />
         </>
       ) : (
-        // Manual mode: show snapshot and stream details
         <>
           {testResult?.success && (
             <div className="p-4">
@@ -652,7 +654,6 @@ function ProbeFooterButtons({
 }: ProbeFooterProps) {
   const { t } = useTranslation(["views/settings"]);
 
-  // Loading footer
   if (isProbing) {
     return (
       <div className="space-y-4">
@@ -678,7 +679,6 @@ function ProbeFooterButtons({
     );
   }
 
-  // Error footer
   if (probeError) {
     return (
       <div className="space-y-4">
@@ -739,7 +739,6 @@ function ProbeFooterButtons({
     );
   }
 
-  // Default probe footer
   return (
     <div className="flex flex-col-reverse gap-2 pt-3 sm:flex-row sm:justify-end">
       <Button type="button" onClick={onBack} className="sm:flex-1">

@@ -12,19 +12,9 @@ import {
   waitForBodyInteractive,
 } from "../helpers/overlay-interaction";
 import { systemTab } from "../helpers/system-tabs";
+import { BASE_STATS } from "../fixtures/mock-data/stats";
 
 async function selectTab(frigateApp: FrigateApp, name: string) {
-  const kebab = frigateApp.page.getByLabel("Show all tabs");
-
-  if (frigateApp.isMobile && (await kebab.isVisible())) {
-    await kebab.click();
-    await frigateApp.page
-      .locator(`[aria-label="Select ${name}" i]:not([inert] *)`)
-      .last()
-      .click();
-    return;
-  }
-
   await systemTab(frigateApp, name).click();
 }
 
@@ -94,8 +84,6 @@ test.describe("System — tabs @medium", () => {
     await expect(frigateApp.page.getByText("0.15.0-test")).toBeVisible();
 
     if (frigateApp.isMobile) {
-      // the "Last refreshed" label is dropped on mobile so the timestamp
-      // clears the centered logo
       await expect(frigateApp.page.getByText(/Last refreshed/)).toHaveCount(0);
       await expect(frigateApp.page.getByText(/Just now|ago/)).toBeVisible();
     } else {
@@ -114,26 +102,9 @@ test.describe("System — tabs @medium", () => {
     );
     await selectTab(frigateApp, "storage");
     await expectTabActive(frigateApp, "storage");
-    // On desktop, tab buttons render text labels so the word "storage"
-    // always appears in #pageRoot after switching. On mobile, tabs are
-    // icon-only, so we verify the general-tab content disappears instead
-    // (the storage tab's metrics section is hidden but general is gone).
-    if (!frigateApp.isMobile) {
-      await expect
-        .poll(
-          async () => (await frigateApp.page.textContent("#pageRoot")) ?? "",
-          { timeout: 10_000 },
-        )
-        .toMatch(/storage|mount|disk|used|free/i);
-    } else {
-      // Mobile: tab activation (data-state "on") already asserted above.
-      // Additionally confirm general tab is no longer the active tab.
-      await expect(systemTab(frigateApp, "general")).toHaveAttribute(
-        "data-state",
-        "off",
-        { timeout: 5_000 },
-      );
-    }
+    await expect(
+      frigateApp.page.getByText("/tmp/cache", { exact: true }),
+    ).toBeVisible();
   });
 
   test("cameras tab renders each configured camera", async ({ frigateApp }) => {
@@ -182,7 +153,6 @@ test.describe("System — RestartDialog @medium", () => {
   );
 
   test("cancelling restart leaves body interactive", async ({ frigateApp }) => {
-    // Migrated from radix-overlay-regressions.spec.ts.
     await frigateApp.goto("/");
 
     const sidebarTriggers = frigateApp.page
@@ -249,33 +219,125 @@ test.describe("System — mobile @medium @mobile", () => {
     await expectTabActive(frigateApp, "storage");
   });
 
-  test("header controls leave the logo uncovered on a narrow phone", async ({
+  test("header and active tabs fit on a narrow phone", async ({
     frigateApp,
   }) => {
+    const { page } = frigateApp;
+    await page.setViewportSize({ width: 320, height: 740 });
     await frigateApp.goto("/system#general");
-    await expect(systemTab(frigateApp, "general")).toHaveAttribute(
-      "data-state",
-      "on",
-      { timeout: 15_000 },
+    const title = page.getByRole("heading", { name: "System", exact: true });
+    const refreshed = page.getByText(/Just now|ago/);
+    await expect(title).toBeVisible();
+    await expect(refreshed).toBeVisible();
+    const box = await title.boundingBox();
+    expect(box!.x + box!.width).toBeLessThan(
+      (await refreshed.boundingBox())!.x,
     );
-    await frigateApp.page.setViewportSize({ width: 320, height: 740 });
-
-    const logo = frigateApp.page.locator("svg.fill-current").first();
-    const kebab = frigateApp.page.getByLabel("Show all tabs");
-    await expect(kebab).toBeVisible();
-    const tabs = kebab.locator("..");
-    const refreshed = frigateApp.page.getByText(/Just now|ago/);
-
-    const logoBox = await logo.boundingBox();
-    const tabsBox = await tabs.boundingBox();
-    const refreshedBox = await refreshed.boundingBox();
-
-    expect(tabsBox!.x + tabsBox!.width).toBeLessThanOrEqual(logoBox!.x + 1);
-    expect(refreshedBox!.x).toBeGreaterThanOrEqual(logoBox!.x + logoBox!.width);
-
-    // the tabs that do not fit stay reachable through the kebab
-    await selectTab(frigateApp, "cameras");
-    await expectTabActive(frigateApp, "cameras");
-    await expect(frigateApp.page.getByLabel("Show less")).toHaveCount(0);
+    for (const name of ["cameras", "logs", "health"]) {
+      await selectTab(frigateApp, name);
+      await expectTabActive(frigateApp, name);
+      await expect(systemTab(frigateApp, name)).toBeInViewport({ ratio: 1 });
+    }
   });
+});
+
+test("System shows current stats before history loads @medium", async ({
+  frigateApp,
+}) => {
+  const { page } = frigateApp;
+  let release!: () => void;
+  const waitForHistory = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/stats/history**", async (route) => {
+    await waitForHistory;
+    await route.fallback();
+  });
+  try {
+    await frigateApp.goto("/system#general");
+    await expect(page.getByText("75.5ms", { exact: true })).toBeVisible();
+  } finally {
+    release();
+  }
+});
+
+test("System reports detector latency, queue pressure and allocated VRAM @medium", async ({
+  frigateApp,
+}) => {
+  const { page } = frigateApp;
+  const runner = {
+    pid: 200,
+    inference_speed: 14.27,
+    provider: "CUDA 0",
+    cpu: "23.4",
+    mem: "26.6",
+    rss_mib: 1089.5,
+    latency: {
+      samples: 256,
+      p50_ms: 13.12,
+      p95_ms: 17.3,
+      p99_ms: 20.9,
+      queue_p95_ms: 2.41,
+    },
+  };
+  const sample = {
+    ...BASE_STATS,
+    service: {
+      ...BASE_STATS.service,
+      last_updated: BASE_STATS.service.last_updated + 60,
+    },
+    detectors: { onnx: runner, "onnx#2": { ...runner, provider: "CPU" } },
+    gpu_usages: {
+      RTX: {
+        vendor: "nvidia",
+        gpu: "12%",
+        mem: "5%",
+        vram_used_mib: 3072,
+        vram_total_mib: 8192,
+        vram_percent: 37.5,
+      },
+    },
+    dropped_fps: 0.1,
+    skipped_fps: 0.4,
+  };
+  await page.route("**/api/stats/history**", (route) =>
+    route.fulfill({
+      json: [
+        { ...sample, service: BASE_STATS.service, gpu_usages: undefined },
+        sample,
+      ],
+    }),
+  );
+  await frigateApp.goto("/system#general");
+  for (const text of [
+    "CUDA 0",
+    "13.12ms",
+    "17.3ms",
+    "20.9ms",
+    "2.41ms",
+    "0.1 fps",
+    "0.4 fps",
+    "37.5%",
+    "3072 / 8192 MiB",
+  ]) {
+    await expect(page.getByText(text, { exact: true }).first()).toBeVisible();
+  }
+  await expect(page.getByText("1089.5 MiB", { exact: true })).toBeVisible();
+  await expect(page.getByText("5%", { exact: true })).toHaveCount(0);
+});
+
+test("System charts load the selected long-term range @medium", async ({
+  frigateApp,
+}) => {
+  const { page } = frigateApp;
+  await frigateApp.goto("/system#general");
+  const request = page.waitForRequest(
+    (req) =>
+      req.url().includes("/api/stats/history") &&
+      new URL(req.url()).searchParams.get("range") === "week",
+  );
+  await page.getByRole("combobox", { name: "Time range" }).click();
+  await page.getByRole("option", { name: "7 days" }).click();
+  await request;
+  await expect(page.getByText("75.5ms", { exact: true })).toBeVisible();
 });

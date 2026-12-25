@@ -65,14 +65,10 @@ export function usePersistedOverlayState<S extends string>(
   const locationRef = useRef(location);
   locationRef.current = location;
 
-  // currently selected value
-
   const overlayStateValue = useMemo<S | undefined>(
     () => location.state && location.state[key],
     [location, key],
   );
-
-  // saved value from previous session
 
   const [persistedValue, setPersistedValue, loaded, deletePersistedValue] =
     usePersistence<S>(key, overlayStateValue);
@@ -124,7 +120,6 @@ export function useUserPersistedOverlayState<S extends string>(
   const locationRef = useRef(location);
   locationRef.current = location;
 
-  // currently selected value from URL state
   const overlayStateValue = useMemo<S | undefined>(
     () => location.state && location.state[key],
     [location, key],
@@ -199,6 +194,7 @@ export function useHashState<S extends string>(): [
 export function useSearchEffect(
   key: string,
   callback: (value: string) => boolean,
+  preserveOtherParams = false,
 ) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -232,19 +228,32 @@ export function useSearchEffect(
     }
 
     setPendingRemoval(false);
-    navigate(location.pathname + location.hash, {
-      state: location.state,
-      replace: true,
-    });
+    const remaining = new URLSearchParams(
+      preserveOtherParams ? location.search : "",
+    );
+    remaining.delete(key);
+    navigate(
+      {
+        pathname: location.pathname,
+        search: remaining.toString(),
+        hash: location.hash,
+      },
+      {
+        state: location.state,
+        replace: true,
+      },
+    );
   }, [
     pendingRemoval,
+    key,
+    preserveOtherParams,
+    location.search,
     navigate,
     location.pathname,
     location.hash,
     location.state,
   ]);
 
-  // Reset tracking when param is removed from the URL
   useEffect(() => {
     if (currentParam == null) {
       processedRef.current = null;

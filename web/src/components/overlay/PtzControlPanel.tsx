@@ -14,7 +14,7 @@ import {
 import useKeyboardListener from "@/hooks/use-keyboard-listener";
 import { CameraPtzInfo } from "@/types/ptz";
 import React, { useCallback } from "react";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { BsThreeDotsVertical } from "react-icons/bs";
 import {
   FaAngleDown,

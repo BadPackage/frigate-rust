@@ -3,7 +3,7 @@ import { FaFilter } from "react-icons/fa";
 import { useEffect, useMemo, useState } from "react";
 import { PlatformAwareSheet } from "./PlatformAwareDialog";
 import { Button } from "@/components/ui/button";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import FilterSwitch from "@/components/filter/FilterSwitch";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -26,7 +26,6 @@ export default function TrainFilterDialog({
   filterValues,
   onUpdateFilter,
 }: TrainFilterDialogProps) {
-  // data
   const { t } = useTranslation(["components/filter"]);
   const [currentFilter, setCurrentFilter] = useState(filter ?? {});
 
@@ -35,8 +34,6 @@ export default function TrainFilterDialog({
       setCurrentFilter(filter);
     }
   }, [filter]);
-
-  // state
 
   const [open, setOpen] = useState(false);
 

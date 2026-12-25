@@ -1,4 +1,4 @@
-import axios from "axios";
+import apiClient, { type Profile } from "@/api/client";
 import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { AuthContext, AuthState } from "./auth-context";
@@ -14,14 +14,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { data: profile, error } = useSWR("/profile", {
     revalidateOnFocus: false,
     revalidateOnReconnect: true,
-    fetcher: (url) =>
-      axios.get(url, { withCredentials: true }).then((res) => res.data),
+    fetcher: (url) => apiClient.get<Profile>(url).then((res) => res.data),
   });
 
   useEffect(() => {
     if (error) {
-      if (axios.isAxiosError(error) && error.response?.status === 401) {
-        // auth required but not logged in
+      if (apiClient.isApiError(error) && error.response?.status === 401) {
         setAuth({
           user: null,
           allowedCameras: [],
@@ -49,7 +47,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           isAuthenticated: true,
         });
       } else {
-        // Unauthenticated mode (anonymous)
         setAuth({
           user: null,
           allowedCameras: [],
@@ -76,7 +73,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isLoading: false,
       isAuthenticated: true,
     });
-    axios.get("/logout", { withCredentials: true });
+    apiClient.get("/logout");
   };
 
   return <AuthContext value={{ auth, login, logout }}>{children}</AuthContext>;

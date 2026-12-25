@@ -4,7 +4,7 @@ import {
   FrigateConfig,
   GroupStreamingSettings,
 } from "@/types/frigateConfig";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import useSWR from "swr";
 import { MdHome } from "react-icons/md";
 import { Button, buttonVariants } from "../ui/button";
@@ -48,7 +48,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { HiOutlineDotsVertical, HiTrash } from "react-icons/hi";
 import IconWrapper from "../ui/icon-wrapper";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -94,8 +94,6 @@ export function CameraGroupSelector({ className }: CameraGroupSelectorProps) {
   const hasFullCameraAccess = useHasFullCameraAccess();
   const isAdmin = useIsAdmin();
 
-  // tooltip
-
   const [tooltip, setTooltip] = useState<string>();
   const [timeoutId, setTimeoutId] = useState<NodeJS.Timeout>();
   const showTooltip = useCallback(
@@ -127,11 +125,9 @@ export function CameraGroupSelector({ className }: CameraGroupSelectorProps) {
 
     const allGroups = Object.entries(config.camera_groups);
 
-    // If custom role, filter out groups where user has no accessible cameras
     if (!hasFullCameraAccess) {
       return allGroups
         .filter(([, groupConfig]) => {
-          // Check if user has access to at least one camera in this group
           return groupConfig.cameras.some((cameraName) =>
             allowedCameras.includes(cameraName),
           );
@@ -141,8 +137,6 @@ export function CameraGroupSelector({ className }: CameraGroupSelectorProps) {
 
     return allGroups.sort((a, b) => a[1].order - b[1].order);
   }, [config, allowedCameras, hasFullCameraAccess]);
-
-  // add group
 
   const [addGroup, setAddGroup] = useState(false);
 
@@ -344,8 +338,6 @@ function NewGroupDialog({
   const { t } = useTranslation(["components/camera"]);
   const { mutate: updateConfig } = useSWR<FrigateConfig>("config");
 
-  // editing group and state
-
   const [editingGroupName, setEditingGroupName] = useState("");
 
   const editingGroup = useMemo(() => {
@@ -370,17 +362,14 @@ function NewGroupDialog({
     }
   }, [open]);
 
-  // callbacks
-
   const onDeleteGroup = useCallback(
     async (name: string) => {
-      await axios
+      await apiClient
         .put(`config/set?camera_groups.${name}`, { requires_restart: 0 })
         .then((res) => {
           if (res.status === 200) {
             deleteUserNamespacedKey(`${name}-draggable-layout`, username);
             if (activeGroup == name) {
-              // deleting current group
               deleteGroup();
               setGroup("default");
             }
@@ -552,8 +541,6 @@ export function EditGroupDialog({
   const Header = isDesktop ? DialogHeader : MobilePageHeader;
   const Description = isDesktop ? DialogDescription : MobilePageDescription;
   const Title = isDesktop ? DialogTitle : MobilePageTitle;
-
-  // editing group and state
 
   const editingGroup = useMemo(() => {
     if (currentGroups && activeGroup) {
@@ -806,7 +793,6 @@ export function CameraGroupEdit({
 
       setIsLoading(true);
 
-      // update streaming settings
       const updatedSettings: AllGroupsStreamingSettings = {
         ...Object.fromEntries(
           Object.entries(allGroupsStreamingSettings || {}).filter(
@@ -832,7 +818,7 @@ export function CameraGroupEdit({
         .map((cam) => `&camera_groups.${values.name}.cameras=${cam}`)
         .join("");
 
-      axios
+      apiClient
         .put(
           `config/set?${renamingQuery}${orderQuery}&${iconQuery}${cameraQueries}`,
           {

@@ -19,13 +19,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import React, { ReactNode, useCallback, useMemo, useState } from "react";
 import TextEntryDialog from "./dialog/TextEntryDialog";
 import { Button } from "../ui/button";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Separator } from "../ui/separator";
 
@@ -62,7 +62,7 @@ export default function ClassificationSelectionDialog({
         return;
       }
 
-      axios
+      apiClient
         .post(`/classification/${modelName}/dataset/categorize`, {
           category,
           training_file: image,
@@ -99,7 +99,6 @@ export default function ClassificationSelectionDialog({
     [children],
   );
 
-  // control
   const [newClass, setNewClass] = useState(false);
 
   // Non-modal Radix DropdownMenu doesn't propagate wheel events to nested
@@ -115,7 +114,6 @@ export default function ClassificationSelectionDialog({
     return () => el.removeEventListener("wheel", handleWheel);
   }, []);
 
-  // components
   const Selector = isDesktop ? DropdownMenu : Drawer;
   const SelectorTrigger = isDesktop ? DropdownMenuTrigger : DrawerTrigger;
   const SelectorContent = isDesktop ? DropdownMenuContent : DrawerContent;

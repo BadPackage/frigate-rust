@@ -1,4 +1,4 @@
-// Field Template - wraps each form field with label and description
+import { getPath } from "@/utils/configData";
 import { FieldTemplateProps, StrictRJSFSchema, UiSchema } from "@rjsf/utils";
 import {
   getTemplate,
@@ -30,9 +30,8 @@ import {
   normalizeFieldValue,
 } from "../utils";
 import { normalizeOverridePath } from "../utils/overrides";
-import get from "lodash/get";
 import { ConfigFieldMessage } from "../../ConfigFieldMessage";
-import isEqual from "lodash/isEqual";
+import { isEqual } from "@/utils/isEqual";
 import { SPLIT_ROW_CLASS_NAME } from "@/components/card/SettingsGroupCard";
 
 function _isArrayItemInAdditionalProperty(
@@ -84,7 +83,6 @@ export function FieldTemplate(props: FieldTemplateProps) {
     readonly,
   } = props;
 
-  // Get i18n namespace from form context (passed through registry)
   const formContext = registry?.formContext as ConfigFormContext | undefined;
   const i18nNamespace = formContext?.i18nNamespace as string | undefined;
   const sectionI18nPrefix = formContext?.sectionI18nPrefix as
@@ -103,14 +101,12 @@ export function FieldTemplate(props: FieldTemplateProps) {
     return <div className="hidden">{children}</div>;
   }
 
-  // Get UI options
   const uiOptionsFromSchema = uiSchema?.["ui:options"] || {};
 
   const suppressDescription = uiOptionsFromSchema.suppressDescription === true;
   const showArrayItemDescription =
     uiOptionsFromSchema.showArrayItemDescription === true;
 
-  // Determine field characteristics
   const isBoolean =
     schema.type === "boolean" ||
     (Array.isArray(schema.type) && schema.type.includes("boolean"));
@@ -151,17 +147,14 @@ export function FieldTemplate(props: FieldTemplateProps) {
     !isObjectField &&
     !isAdditionalProperty;
 
-  // Get translation path for this field
   const pathSegments = fieldPathId.path.filter(
     (segment): segment is string => typeof segment === "string",
   );
 
-  // Check if this is an array item inside an object with additionalProperties
   const isArrayItemInAdditionalProp = _isArrayItemInAdditionalProperty(
     fieldPathId.path,
   );
 
-  // Conditions for showing descriptions/docs links
   const shouldShowDescription =
     !isMultiSchemaWrapper &&
     !isObjectField &&
@@ -178,7 +171,7 @@ export function FieldTemplate(props: FieldTemplateProps) {
     formContext?.formData,
   );
   let baselineValue = baselineFormData
-    ? get(baselineFormData, normalizedFieldPath)
+    ? getPath(baselineFormData, normalizedFieldPath)
     : undefined;
   if (baselineValue === undefined || baselineValue === null) {
     if (schema.default !== undefined && schema.default !== null) {

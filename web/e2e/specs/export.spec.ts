@@ -78,7 +78,6 @@ test.describe("Export Page - Delete race @high", () => {
       .first();
     await expect(menu).toBeVisible({ timeout: 3_000 });
 
-    // Delete Export
     await menu
       .getByRole("menuitem", { name: /delete export/i })
       .first()
@@ -920,7 +919,6 @@ test.describe("Multi-Review Export @high", () => {
 
     await dialog.getByRole("button", { name: /export 2 reviews/i }).click();
 
-    // Wait for the POST to fire
     await expect.poll(() => capturedPayload, { timeout: 5_000 }).not.toBeNull();
 
     const payload = capturedPayload as {
@@ -984,13 +982,10 @@ test.describe("Multi-Review Export @high", () => {
       .first()
       .click();
 
-    // On mobile the component renders a shadcn Drawer, which uses
-    // role="dialog" but sets data-vaul-drawer. Desktop renders a
-    // shadcn Dialog with role="dialog" but no data-vaul-drawer.
     // The title and submit button both contain "Export 2 reviews", so
     // assert each element distinctly: the title is a heading and the
     // submit button has role="button".
-    const drawer = frigateApp.page.locator("[data-vaul-drawer]");
+    const drawer = frigateApp.page.locator("[data-drawer]");
     await expect(drawer).toBeVisible({ timeout: 5_000 });
     await expect(
       drawer.getByRole("heading", { name: /Export 2 reviews/i }),

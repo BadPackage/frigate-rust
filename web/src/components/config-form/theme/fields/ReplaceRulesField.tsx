@@ -1,3 +1,4 @@
+import { getPath } from "@/utils/configData";
 import type { FieldPathList, FieldProps, RJSFSchema } from "@rjsf/utils";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,7 +19,6 @@ import {
   LuTrash2,
 } from "react-icons/lu";
 import type { ConfigFormContext } from "@/types/configForm";
-import get from "lodash/get";
 import { isSubtreeModified } from "../utils";
 
 type ReplaceRule = {
@@ -88,7 +88,7 @@ export function ReplaceRulesField(props: FieldProps) {
   const isModified = useMemo(() => {
     const baselineRoot = formContext?.baselineFormData;
     const baselineValue = baselineRoot
-      ? get(baselineRoot, fieldPath)
+      ? getPath(baselineRoot, fieldPath)
       : undefined;
     return isSubtreeModified(
       rules,

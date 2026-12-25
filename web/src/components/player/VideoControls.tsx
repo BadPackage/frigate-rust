@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef } from "react";
-import { isMobileOnly } from "react-device-detect";
+import { isMobileOnly } from "@/utils/device";
 import { LuPause, LuPlay } from "react-icons/lu";
 import {
   DropdownMenu,
@@ -86,11 +86,7 @@ export default function VideoControls({
   toggleFullscreen,
   containerRef,
 }: VideoControlsProps) {
-  // layout
-
   const controlsContainerRef = useRef<HTMLDivElement | null>(null);
-
-  // controls
 
   const onReplay = useCallback(
     (e: React.MouseEvent<SVGElement>) => {
@@ -115,8 +111,6 @@ export default function VideoControls({
     },
     [isPlaying, onPlayPause],
   );
-
-  // volume control
 
   const VolumeIcon = useMemo(() => {
     if (!volume || volume == 0.0 || muted) {

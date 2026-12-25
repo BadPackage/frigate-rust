@@ -1,10 +1,3 @@
-import type ApexCharts from "apexcharts";
-
-// apexcharts declares this type but does not export it
-export type ApexAxisChartSeries = NonNullable<
-  ApexCharts.ApexDrilldownSeries["series"]
->;
-
 export type GraphDataPoint = {
   x: Date;
   y: number;
@@ -46,6 +39,11 @@ export const DetectorCpuThreshold = {
 } as Threshold;
 
 export const DetectorMemThreshold = {
+  warning: 50,
+  error: 80,
+} as Threshold;
+
+export const ProcessMemThreshold = {
   warning: 20,
   error: 50,
 } as Threshold;

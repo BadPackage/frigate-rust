@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useCallback, useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { StatusBarMessagesContext } from "@/context/statusbar-context";
 import { cn } from "@/lib/utils";
@@ -34,7 +34,7 @@ export default function RegionGridSettingsView({
     setIsClearing(true);
 
     try {
-      await axios.delete(`${selectedCamera}/region_grid`);
+      await apiClient.delete(`${selectedCamera}/region_grid`);
       toast.success(t("maintenance.regionGrid.clearSuccess"), {
         position: "top-center",
       });

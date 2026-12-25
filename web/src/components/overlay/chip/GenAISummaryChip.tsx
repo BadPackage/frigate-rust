@@ -7,7 +7,7 @@ import {
   THREAT_LEVEL_LABELS,
 } from "@/types/review";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import { MdAutoAwesome } from "react-icons/md";
 
@@ -49,8 +49,6 @@ export function GenAISummaryDialog({
 }: GenAISummaryDialogProps) {
   const { t } = useTranslation(["views/explore"]);
 
-  // data
-
   const aiAnalysis = useMemo(() => review?.data?.metadata, [review]);
   const aiThreatLevel = useMemo(() => {
     if (
@@ -87,8 +85,6 @@ export function GenAISummaryDialog({
 
     return concerns || t("label.none", { ns: "common" });
   }, [aiAnalysis, t]);
-
-  // layout
 
   const [open, setOpen] = useState(false);
   const Overlay = isDesktop ? Dialog : Drawer;

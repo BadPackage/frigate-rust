@@ -1,9 +1,9 @@
 import { Event } from "@/types/event";
 import { FrigateConfig } from "@/types/frigateConfig";
-import axios from "axios";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import apiClient from "@/api/client";
+import { useCallback, useState } from "react";
 import { flushSync } from "react-dom";
-import { throttle } from "lodash";
+import { useThrottledSlider } from "@/hooks/use-throttled-slider";
 import { LuExternalLink, LuMinus, LuPlus } from "react-icons/lu";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -56,16 +56,10 @@ export function AnnotationSettingsPane({
     [setAnnotationOffset],
   );
 
-  const throttledApplyOffset = useMemo(
-    () =>
-      throttle(applyOffset, SLIDER_DRAG_THROTTLE_MS, {
-        leading: true,
-        trailing: true,
-      }),
-    [applyOffset],
+  const throttledApplyOffset = useThrottledSlider(
+    applyOffset,
+    SLIDER_DRAG_THROTTLE_MS,
   );
-
-  useEffect(() => () => throttledApplyOffset.cancel(), [throttledApplyOffset]);
 
   const handleSliderChange = useCallback(
     (values: number[]) => {
@@ -106,7 +100,7 @@ export function AnnotationSettingsPane({
 
     setIsLoading(true);
     try {
-      const res = await axios.put(
+      const res = await apiClient.put(
         `config/set?cameras.${event.camera}.detect.annotation_offset=${annotationOffset}`,
         { requires_restart: 0 },
       );

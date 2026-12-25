@@ -23,7 +23,7 @@ import { Switch } from "../ui/switch";
 import { Label } from "../ui/label";
 import PolygonEditControls from "./PolygonEditControls";
 import { FaCheckCircle } from "react-icons/fa";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { flattenPoints, interpolatePoints } from "@/utils/canvasUtil";
 import ActivityIndicator from "../indicators/activity-indicator";
@@ -111,7 +111,6 @@ export default function ZoneEditPane({
       return [undefined, undefined, undefined, undefined];
     }
 
-    // Check profile zone first, then base
     const profileZone = editingProfile
       ? config.cameras[polygon.camera]?.profiles?.[editingProfile]?.zones?.[
           polygon.name
@@ -468,7 +467,7 @@ export default function ZoneEditPane({
         ? undefined
         : `config/cameras/${polygon.camera}/zones`;
 
-      axios
+      apiClient
         .put("config/set", {
           config_data: { cameras: { [polygon.camera]: cameraData } },
           requires_restart: needsRestart ? 1 : 0,
@@ -1033,7 +1032,6 @@ export function ZoneObjectSelector({
 
   useEffect(() => {
     updateLabelFilter(currentLabels);
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentLabels]);
 

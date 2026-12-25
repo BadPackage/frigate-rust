@@ -20,7 +20,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { isDesktop, isMobile } from "react-device-detect";
+import { isDesktop, isMobile } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import React, { ReactNode, useCallback, useMemo, useState } from "react";
@@ -58,7 +58,6 @@ export default function FaceSelectionDialog({
     [children],
   );
 
-  // control
   const [newFace, setNewFace] = useState(false);
 
   // Non-modal Radix DropdownMenu doesn't propagate wheel events to nested
@@ -74,7 +73,6 @@ export default function FaceSelectionDialog({
     return () => el.removeEventListener("wheel", handleWheel);
   }, []);
 
-  // components
   const Selector = isDesktop ? DropdownMenu : Drawer;
   const SelectorTrigger = isDesktop ? DropdownMenuTrigger : DrawerTrigger;
   const SelectorContent = isDesktop ? DropdownMenuContent : DrawerContent;

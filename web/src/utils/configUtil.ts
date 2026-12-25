@@ -4,12 +4,8 @@
 // detection, update-topic resolution) used by both the individual per-section
 // Save button in BaseSection and the global "Save All" coordinator in Settings.
 
-import get from "lodash/get";
-import cloneDeep from "lodash/cloneDeep";
-import unset from "lodash/unset";
-import isEqual from "lodash/isEqual";
-import mergeWith from "lodash/mergeWith";
-import set from "lodash/set";
+import { getPath, setPath, removePath, mergeConfig } from "@/utils/configData";
+import { isEqual } from "@/utils/isEqual";
 import { isJsonObject } from "@/lib/utils";
 import { REDACTED_CREDENTIAL_SENTINEL } from "@/lib/const";
 import { applySchemaDefaults } from "@/lib/config-schema";
@@ -124,20 +120,9 @@ export function getBaseCameraSectionValue(
   return applyConfiguredToggles(
     cam,
     sectionPath,
-    base !== undefined ? base : get(cam, sectionPath),
+    base !== undefined ? base : getPath(cam, sectionPath),
   );
 }
-
-// mergeWith customizer that replaces arrays wholesale instead of merging them
-// positionally by index. Used when the source value is meant to fully replace
-// the destination (e.g. profile overrides, section config overrides), so an
-// empty source array correctly clears the destination array.
-const replaceArraysCustomizer = (objValue: unknown, srcValue: unknown) => {
-  if (Array.isArray(objValue) || Array.isArray(srcValue)) {
-    return srcValue !== undefined ? srcValue : objValue;
-  }
-  return undefined;
-};
 
 // Merge profile overrides on top of base config values. Matches the backend's
 // deep_merge(overrides, base_data) semantics: arrays are replaced wholesale by
@@ -147,11 +132,10 @@ export function mergeProfileOverrides<T extends object>(
   baseValue: T,
   profileOverrides: object,
 ): T {
-  return mergeWith(
-    cloneDeep(baseValue),
-    cloneDeep(profileOverrides),
-    replaceArraysCustomizer,
-  ) as T;
+  return mergeConfig(
+    structuredClone(baseValue),
+    structuredClone(profileOverrides),
+  );
 }
 
 /** Sections that can appear inside a camera profile definition. */
@@ -310,20 +294,20 @@ export function buildOverrides(
 // Ordered maps: config maps whose key order is meaningful
 // ---------------------------------------------------------------------------
 
-// lodash isEqual ignores key order, so ordered maps compare entry lists.
+// isEqual ignores key order, so ordered maps compare entry lists.
 export function changedOrderedMapPaths(
   current: unknown,
   base: unknown,
   paths: string[],
 ): string[] {
   return paths.filter((path) => {
-    const value = get(current, path);
+    const value = getPath(current, path);
 
     if (!isJsonObject(value)) {
       return false;
     }
 
-    const baseValue = get(base, path);
+    const baseValue = getPath(base, path);
     return !isEqual(
       Object.entries(value),
       isJsonObject(baseValue) ? Object.entries(baseValue) : undefined,
@@ -344,8 +328,10 @@ export function applyOrderedMaps(
     return overrides;
   }
 
-  const result = isJsonObject(overrides) ? cloneDeep(overrides) : {};
-  changed.forEach((path) => set(result, path, cloneDeep(get(current, path))));
+  const result = isJsonObject(overrides) ? structuredClone(overrides) : {};
+  changed.forEach((path) =>
+    setPath(result, path, structuredClone(getPath(current, path))),
+  );
   return result;
 }
 
@@ -382,21 +368,21 @@ export function flattenOverrides(
 // Normalize raw config data (strip internal fields) and remove any paths
 // listed in `hiddenFields` so they are not included in override computation.
 
-// lodash `unset` treats `*` as a literal key.  This helper expands wildcard
+// `removePath` treats `*` as a literal key.  This helper expands wildcard
 // segments so that e.g. `"filters.*.mask"` unsets `filters.<each key>.mask`.
 export function unsetWithWildcard(
   obj: Record<string, unknown>,
   path: string,
 ): void {
   if (!path.includes("*")) {
-    unset(obj, path);
+    removePath(obj, path);
     return;
   }
   const segments = path.split(".");
   const starIndex = segments.indexOf("*");
   const prefix = segments.slice(0, starIndex).join(".");
   const suffix = segments.slice(starIndex + 1).join(".");
-  const parent = prefix ? get(obj, prefix) : obj;
+  const parent = prefix ? getPath(obj, prefix) : obj;
   if (parent && typeof parent === "object") {
     for (const key of Object.keys(parent as Record<string, unknown>)) {
       const fullPath = suffix ? `${key}.${suffix}` : key;
@@ -413,7 +399,7 @@ export function sanitizeSectionData(
   if (!hiddenFields || hiddenFields.length === 0) {
     return normalized;
   }
-  const cleaned = cloneDeep(normalized) as ConfigSectionData;
+  const cleaned = structuredClone(normalized) as ConfigSectionData;
   hiddenFields.forEach((path) => {
     if (!path) return;
     unsetWithWildcard(cleaned as Record<string, unknown>, path);
@@ -435,7 +421,7 @@ export function buildConfigDataForPath(
   value: unknown,
 ): Record<string, unknown> {
   const configData: Record<string, unknown> = {};
-  set(configData, path, value);
+  setPath(configData, path, value);
   return configData;
 }
 
@@ -506,7 +492,7 @@ export function requiresRestartForOverrides(
     }
 
     if (!path.includes("*")) {
-      return get(overrides as JsonObject, path) !== undefined;
+      return getPath(overrides as JsonObject, path) !== undefined;
     }
 
     return hasMatchAtPath(overrides, path.split("."));
@@ -531,7 +517,7 @@ export function requiresRestartForFieldPath(
   }
 
   const probe: Record<string, unknown> = {};
-  set(
+  setPath(
     probe,
     fieldPath.map((segment) => String(segment)),
     true,
@@ -700,7 +686,10 @@ export function prepareSectionSavePayload(opts: {
         cameraName,
         profileInfo.actualSection,
       );
-      const profileOverrides = get(config.cameras?.[cameraName], sectionPath);
+      const profileOverrides = getPath(
+        config.cameras?.[cameraName],
+        sectionPath,
+      );
       if (
         profileOverrides &&
         typeof profileOverrides === "object" &&
@@ -723,7 +712,7 @@ export function prepareSectionSavePayload(opts: {
       );
     }
   } else {
-    rawSectionValue = get(config, sectionPath);
+    rawSectionValue = getPath(config, sectionPath);
   }
   const rawFormData =
     rawSectionValue === undefined || rawSectionValue === null
@@ -748,13 +737,11 @@ export function prepareSectionSavePayload(opts: {
       ? [...new Set([...resolvedHidden, ...sectionConfig.restartRequired])]
       : resolvedHidden;
 
-  // Sanitize raw form data
   const rawData = sanitizeSectionData(
     rawFormData as ConfigSectionData,
     hiddenFieldsForSanitize,
   );
 
-  // Compute schema defaults
   const schemaDefaults = modifiedSchema
     ? applySchemaDefaults(modifiedSchema, {})
     : {};
@@ -765,7 +752,6 @@ export function prepareSectionSavePayload(opts: {
     schemaDefaults,
   );
 
-  // Build overrides
   const orderedMaps = sectionConfig.orderedMaps ?? [];
   const overrides = applyOrderedMaps(
     buildOverrides(pendingData, rawData, effectiveDefaults),
@@ -787,7 +773,6 @@ export function prepareSectionSavePayload(opts: {
     return null;
   }
 
-  // Compute basePath
   const basePath =
     level === "camera" && cameraName
       ? `cameras.${cameraName}.${sectionPath}`
@@ -832,19 +817,7 @@ const mergeSectionConfig = (
   base: SectionConfig | undefined,
   overrides: Partial<SectionConfig> | undefined,
 ): SectionConfig =>
-  mergeWith({}, base ?? {}, overrides ?? {}, (objValue, srcValue, key) => {
-    const arrayResult = replaceArraysCustomizer(objValue, srcValue);
-    if (arrayResult !== undefined) return arrayResult;
-
-    if (key === "uiSchema") {
-      if (objValue && srcValue) {
-        return mergeWith({}, objValue, srcValue, replaceArraysCustomizer);
-      }
-      return srcValue ?? objValue;
-    }
-
-    return undefined;
-  });
+  mergeConfig(mergeConfig({} as SectionConfig, base ?? {}), overrides ?? {});
 
 export function getSectionConfig(
   sectionKey: string,

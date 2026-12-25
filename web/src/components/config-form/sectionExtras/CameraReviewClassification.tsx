@@ -1,10 +1,8 @@
+import { getPath, setPath } from "@/utils/configData";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Trans, useTranslation } from "react-i18next";
-import cloneDeep from "lodash/cloneDeep";
-import get from "lodash/get";
-import isEqual from "lodash/isEqual";
-import set from "lodash/set";
+import { isEqual } from "@/utils/isEqual";
 import { LuExternalLink } from "react-icons/lu";
 import { MdCircle } from "react-icons/md";
 import Heading from "@/components/ui/heading";
@@ -25,7 +23,7 @@ function getRequiredZones(
   formData: JsonObject | undefined,
   path: string,
 ): string[] {
-  const value = get(formData, path);
+  const value = getPath(formData, path);
   return Array.isArray(value) ? (value as string[]) : EMPTY_ZONES;
 }
 
@@ -142,8 +140,8 @@ export default function CameraReviewClassification({
       if (!formContext?.onFormDataChange || !fullFormData) {
         return;
       }
-      const nextData = cloneDeep(fullFormData) as JsonObject;
-      set(nextData, path, nextValue);
+      const nextData = structuredClone(fullFormData) as JsonObject;
+      setPath(nextData, path, nextValue);
       formContext.onFormDataChange(nextData as ConfigSectionData);
     },
     [formContext, fullFormData],

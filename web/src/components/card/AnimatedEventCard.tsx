@@ -1,3 +1,4 @@
+import { resolveCameraName } from "@/hooks/use-camera-friendly-name";
 import TimeAgo from "../dynamic/TimeAgo";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -6,13 +7,13 @@ import { FrigateConfig } from "@/types/frigateConfig";
 import { REVIEW_PADDING, ReviewSegment } from "@/types/review";
 import { useNavigate } from "react-router-dom";
 import { RecordingStartingPoint } from "@/types/record";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { isCurrentHour } from "@/utils/dateUtil";
 import { useCameraPreviews } from "@/hooks/use-camera-previews";
 import { baseUrl } from "@/api/baseUrl";
 import { VideoPreview } from "../preview/ScrubbablePreview";
 import { useApiHost } from "@/api";
-import { isSafari } from "react-device-detect";
+import { isSafari } from "@/utils/device";
 import { useUserPersistence } from "@/hooks/use-user-persistence";
 import { Skeleton } from "../ui/skeleton";
 import { Button } from "../ui/button";
@@ -47,8 +48,6 @@ export function AnimatedEventCard({
       before: Math.round(event.end_time || event.start_time + 20),
     };
   }, [event]);
-
-  // preview
 
   const previews = useCameraPreviews(initialTimeRange, {
     camera: event.camera,
@@ -85,8 +84,6 @@ export function AnimatedEventCard({
     );
   }, [event, getEventType, t]);
 
-  // visibility
-
   const [windowVisible, setWindowVisible] = useState(true);
   const visibilityListener = useCallback(() => {
     setWindowVisible(document.visibilityState == "visible");
@@ -101,8 +98,6 @@ export function AnimatedEventCard({
   }, [visibilityListener]);
 
   const [isLoaded, setIsLoaded] = useState(false);
-
-  // interaction
 
   const navigate = useNavigate();
   const onOpenReview = useCallback(() => {
@@ -120,10 +115,8 @@ export function AnimatedEventCard({
         } as RecordingStartingPoint,
       },
     });
-    axios.post(`reviews/viewed`, { ids: [event.id] });
+    apiClient.post(`reviews/viewed`, { ids: [event.id] });
   }, [navigate, selectedGroup, event]);
-
-  // image behavior
 
   const [alertVideos, _, alertVideosLoaded] = useUserPersistence(
     "alertVideos",
@@ -152,7 +145,7 @@ export function AnimatedEventCard({
     <Tooltip>
       <TooltipTrigger asChild>
         <div
-          className="group relative h-24 shrink-0 overflow-hidden rounded-sm md:rounded-lg 4k:h-32"
+          className="group relative h-24 shrink-0 overflow-hidden rounded-xl bg-secondary 4k:h-32"
           style={{
             aspectRatio: alertVideos ? aspectRatio : undefined,
           }}
@@ -172,7 +165,7 @@ export function AnimatedEventCard({
                 size="xs"
                 aria-label={t("markAsReviewed")}
                 onClick={async () => {
-                  await axios.post(`reviews/viewed`, { ids: [event.id] });
+                  await apiClient.post(`reviews/viewed`, { ids: [event.id] });
                   updateEvents();
                 }}
               >
@@ -189,7 +182,16 @@ export function AnimatedEventCard({
           </Tooltip>
           {previews != undefined && alertVideosLoaded && (
             <div
-              className="size-full cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label={`${resolveCameraName(config, event.camera)} · ${tooltipText}`}
+              className="size-full cursor-pointer rounded-xl focus-visible:ring-2 focus-visible:ring-selected focus-visible:ring-inset"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpenReview();
+                }
+              }}
               onClick={onOpenReview}
               onAuxClick={(e) => {
                 if (e.button === 1) {
@@ -253,13 +255,14 @@ export function AnimatedEventCard({
               )}
             </div>
           )}
-          {isLoaded && (
-            <div className="absolute inset-x-0 bottom-0 h-6 rounded-sm bg-linear-to-t from-slate-900/50 to-transparent">
-              <div className="absolute bottom-0 left-1 w-full text-xs text-white">
-                <TimeAgo time={event.start_time * 1000} dense />
-              </div>
-            </div>
-          )}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-between gap-1 bg-linear-to-t from-black/85 to-transparent px-2 pt-6 pb-1.5 text-xs text-white">
+            <span className="truncate font-medium smart-capitalize">
+              {resolveCameraName(config, event.camera)}
+            </span>
+            <span className="shrink-0">
+              <TimeAgo time={event.start_time * 1000} dense />
+            </span>
+          </div>
           {!isLoaded && (
             <Skeleton
               style={{

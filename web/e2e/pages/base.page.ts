@@ -116,20 +116,19 @@ export class BasePage {
   }
 
   /**
-   * Open a bottom sheet (vaul). View-specific page objects should
+   * Open a bottom sheet. View-specific page objects should
    * override this with their actual trigger selector.
    */
   async openBottomSheet(): Promise<Locator> {
     if (this.isDesktop) {
       return this.pageRoot;
     }
-    return this.page.locator("[vaul-drawer]").first();
+    return this.page.locator("[data-drawer]").first();
   }
 
   /** Close any currently-open mobile overlay (drawer, sheet, dialog). */
   async closeMobileOverlay(): Promise<void> {
     if (this.isDesktop) return;
-    // Press Escape — Radix dialogs and vaul both close on Escape
     await this.page.keyboard.press("Escape");
   }
 }

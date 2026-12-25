@@ -1,6 +1,5 @@
-import cloneDeep from "lodash/cloneDeep";
-import isEqual from "lodash/isEqual";
-import merge from "lodash/merge";
+import { mergeConfig } from "@/utils/configData";
+import { isEqual } from "@/utils/isEqual";
 import type { RJSFSchema } from "@rjsf/utils";
 
 import {
@@ -221,11 +220,15 @@ function bundleNewCameraPayload(
   const camera: JsonObject = {};
   for (const p of payloads) {
     if (p.basePath === prefix) {
-      merge(camera, p.sanitizedOverrides);
+      mergeConfig(camera, p.sanitizedOverrides, true);
     } else if (p.basePath.startsWith(`${prefix}.`)) {
-      merge(camera, {
-        [p.basePath.slice(prefix.length + 1)]: p.sanitizedOverrides,
-      });
+      mergeConfig(
+        camera,
+        {
+          [p.basePath.slice(prefix.length + 1)]: p.sanitizedOverrides,
+        },
+        true,
+      );
     }
   }
   return {
@@ -282,7 +285,7 @@ function restoreFfmpegPaths(
   if (!ffmpeg || typeof ffmpeg !== "object" || Array.isArray(ffmpeg)) {
     return ffmpeg;
   }
-  const obj = cloneDeep(ffmpeg) as JsonObject;
+  const obj = structuredClone(ffmpeg) as JsonObject;
   const inputs = obj.inputs;
   if (!Array.isArray(inputs) || !rawInputs) return obj;
   inputs.forEach((input, i) => {
@@ -375,7 +378,6 @@ export type CloneCategory = {
 };
 
 export const CLONE_CATEGORIES: readonly CloneCategory[] = [
-  // General
   { key: "record", group: "general", defaultOnExisting: true },
   { key: "snapshots", group: "general", defaultOnExisting: true },
   { key: "review", group: "general", defaultOnExisting: true },
@@ -590,12 +592,12 @@ export function buildClonedCameraPayloads({
         ...Object.fromEntries(
           GLOBAL_INHERITED_SECTIONS.map((s) => [
             s,
-            cloneDeep((fullConfig as unknown as JsonObject)[s]),
+            structuredClone((fullConfig as unknown as JsonObject)[s]),
           ]).filter(([, value]) => value !== undefined && value !== null),
         ),
       } as unknown as FrigateConfig["cameras"][string])
     : ((fullConfig.cameras?.[target]
-        ? cloneDeep(fullConfig.cameras[target])
+        ? structuredClone(fullConfig.cameras[target])
         : { enabled: true }) as unknown as FrigateConfig["cameras"][string]);
 
   // Strip auto-default filters from the baseline (matching the per-section
@@ -673,7 +675,7 @@ export function buildClonedCameraPayloads({
       },
     );
     let pendingSectionValue: unknown = sanitizeSectionData(
-      cloneDeep(sourceSectionValue) as ConfigSectionData,
+      structuredClone(sourceSectionValue) as ConfigSectionData,
       resolvedHiddenFields,
     );
 
@@ -798,7 +800,7 @@ export function buildClonedCameraPayloads({
     if (srcProfiles && typeof srcProfiles === "object") {
       payloads.push({
         basePath: `cameras.${target}.profiles`,
-        sanitizedOverrides: cloneDeep(srcProfiles) as JsonObject,
+        sanitizedOverrides: structuredClone(srcProfiles) as JsonObject,
         updateTopic: undefined,
         needsRestart: true,
         pendingDataKey: `${target}::profiles`,

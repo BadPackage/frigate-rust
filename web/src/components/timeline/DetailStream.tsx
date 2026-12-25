@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TrackingDetailsSequence } from "@/types/timeline";
 import { getLifecycleItemDescription } from "@/utils/lifecycleUtil";
 import { useDetailStream } from "@/context/detail-stream-context";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import useUserInteraction from "@/hooks/use-user-interaction";
 import {
   formatUnixTimestampToDateTime,
@@ -26,7 +26,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Link } from "react-router-dom";
 import { Switch } from "@/components/ui/switch";
 import { useUserPersistence } from "@/hooks/use-user-persistence";
-import { isDesktop, isIOS, isMobile } from "react-device-detect";
+import { isDesktop, isIOS, isMobile } from "@/utils/device";
 import { resolveZoneName } from "@/hooks/use-zone-friendly-name";
 import { PiSlidersHorizontalBold } from "react-icons/pi";
 import { MdAutoAwesome } from "react-icons/md";
@@ -89,7 +89,6 @@ export default function DetailStream({
         (r) => r.data?.detections?.length > 0,
       );
       if (items.length > 0) {
-        // Pick the nearest review to current effective time
         let nearest = items[0];
         let minDiff = Math.abs(effectiveTime - nearest.start_time);
         for (const r of items) {
@@ -194,14 +193,12 @@ export default function DetailStream({
 
     if (element) {
       setProgrammaticScroll();
-      scrollIntoView(element, {
-        scrollMode: "if-needed",
+      scrollIntoViewIfNeeded(element, {
         behavior: isMobile && isIOS && !isPWA && isInIframe ? "auto" : "smooth",
       });
     }
   }, [activeReviewId, setProgrammaticScroll, userInteracting, isPlaying]);
 
-  // Auto-scroll to current time during playback
   useEffect(() => {
     if (!scrollRef.current || userInteracting || !isPlaying) return;
     // Prefer the review whose range contains the effectiveTime. If none
@@ -244,8 +241,7 @@ export default function DetailStream({
 
         if (isFullyInvisible) {
           setProgrammaticScroll();
-          scrollIntoView(element, {
-            scrollMode: "if-needed",
+          scrollIntoViewIfNeeded(element, {
             behavior:
               isMobile && isIOS && !isPWA && isInIframe ? "auto" : "smooth",
           });
@@ -436,7 +432,6 @@ function ReviewGroup({
     })),
   ];
 
-  // limit to 5 icons
   const seen = new Set<string>();
   const iconLabels: Array<{ label: string; type: EventType }> = [];
   for (const item of rawIconLabels) {
@@ -656,7 +651,6 @@ function EventList({
     onSeek(ts, play);
   };
 
-  // Clear selection when effectiveTime has passed this event's end_time
   useEffect(() => {
     if (isSelected && effectiveTime && event.end_time) {
       if (effectiveTime >= event.end_time) {
@@ -1043,7 +1037,6 @@ function ObjectTimeline({
     );
   }
 
-  // Check if current time is within the event's start/stop range
   const isWithinEventRange =
     effectiveTime !== undefined &&
     startTime !== undefined &&
@@ -1057,7 +1050,6 @@ function ObjectTimeline({
 
     const currentTime = effectiveTime ?? 0;
 
-    // Find which events have been passed
     let lastPassedIndex = -1;
     for (let i = 0; i < timeline.length; i++) {
       if (currentTime >= (timeline[i].timestamp ?? 0)) {
@@ -1067,10 +1059,8 @@ function ObjectTimeline({
       }
     }
 
-    // No events passed yet
     if (lastPassedIndex < 0) return 0;
 
-    // All events passed
     if (lastPassedIndex >= timeline.length - 1) return 100;
 
     // Calculate percentage based on item position, not time

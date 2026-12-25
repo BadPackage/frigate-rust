@@ -6,8 +6,8 @@ import { useApiHost } from "@/api";
 import Heading from "@/components/ui/heading";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { Button } from "@/components/ui/button";
-import axios, { AxiosError } from "axios";
-import copy from "copy-to-clipboard";
+import apiClient, { ApiError } from "@/api/client";
+import { copy } from "@/utils/browserUtil";
 import { useTheme } from "@/context/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
@@ -18,7 +18,7 @@ import { useTranslation } from "react-i18next";
 import { useRestart } from "@/api/ws";
 import { useResizeObserver } from "@/hooks/resize-observer";
 import { FrigateConfig } from "@/types/frigateConfig";
-import { withLegacyWebWorkers } from "@/utils/monacoUtil";
+import { installMonacoWorkers, withLegacyWebWorkers } from "@/utils/monacoUtil";
 
 type SaveOptions = "saveonly" | "restart";
 
@@ -26,6 +26,8 @@ type ApiErrorResponse = {
   message?: string;
   detail?: string;
 };
+
+installMonacoWorkers();
 
 function ConfigEditor() {
   const { t } = useTranslation(["views/configEditor"]);
@@ -59,7 +61,7 @@ function ConfigEditor() {
       }
 
       try {
-        const response = await axios.post(
+        const response = await apiClient.post<{ message: string }>(
           `config/save?save_option=${save_option}`,
           editorRef.current.getValue(),
           {
@@ -75,10 +77,10 @@ function ConfigEditor() {
       } catch (error) {
         toast.error(t("toast.error.savingError"), { position: "top-center" });
 
-        const axiosError = error as AxiosError<ApiErrorResponse>;
+        const apiError = error as ApiError<ApiErrorResponse>;
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
           "Unknown error";
 
         setError(errorMessage);
@@ -93,7 +95,11 @@ function ConfigEditor() {
       return;
     }
 
-    copy(editorRef.current.getValue());
+    const copied = await copy(editorRef.current.getValue());
+    if (!copied) {
+      toast.error(t("error.copyFailed", { ns: "common" }));
+      return;
+    }
     toast.success(t("toast.success.copyToClipboard"), {
       position: "top-center",
     });
@@ -186,14 +192,14 @@ function ConfigEditor() {
       !error
     ) {
       initialValidationRef.current = true;
-      axios
+      apiClient
         .post(`config/save?save_option=saveonly`, rawConfig, {
           headers: { "Content-Type": "text/plain" },
         })
         .then(() => {
           // if this succeeds while in safe mode, we won't force any UI change
         })
-        .catch((e: AxiosError<ApiErrorResponse>) => {
+        .catch((e: ApiError<ApiErrorResponse>) => {
           const errorMessage =
             e.response?.data?.message ||
             e.response?.data?.detail ||
@@ -202,8 +208,6 @@ function ConfigEditor() {
         });
     }
   }, [config?.safe_mode, rawConfig, error]);
-
-  // monitoring state
 
   const [hasChanges, setHasChanges] = useState(false);
 
@@ -245,8 +249,6 @@ function ConfigEditor() {
       }
     };
   }, [hasChanges, t]);
-
-  // layout change handler
 
   const [{ width, height }] = useResizeObserver(configRef);
 

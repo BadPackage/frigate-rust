@@ -4,7 +4,7 @@ import { ReviewSegment } from "@/types/review";
 import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import { MinimapBounds, Tick, Timestamp } from "./segment-metadata";
 import { useMotionSegmentUtils } from "@/hooks/use-motion-segment-utils";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 import useTapUtils from "@/hooks/use-tap-utils";
 import { cn } from "@/lib/utils";
@@ -68,7 +68,6 @@ export function MotionSegment({
 
   const severity = useMemo(
     () => getSeverity(segmentTime, displaySeverityType),
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [getSeverity, segmentTime],
   );
@@ -139,12 +138,10 @@ export function MotionSegment({
   const firstMinimapSegmentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // Check if the first segment is out of view
     const firstSegment = firstMinimapSegmentRef.current;
     if (firstSegment && showMinimap && isFirstSegmentInMinimap) {
       scrollToSegment(alignedMinimapStartTime);
     }
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showMinimap, isFirstSegmentInMinimap, events, segmentDuration]);
 

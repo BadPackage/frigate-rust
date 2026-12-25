@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import { LuRotateCcw, LuInfo } from "react-icons/lu";
 import { useState, useCallback, useMemo, useEffect } from "react";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import MSEPlayer from "@/components/player/MsePlayer";
 import { WizardFormData, StreamConfig, TestResult } from "@/types/cameraWizard";
@@ -20,7 +20,11 @@ import { FaCircleCheck, FaTriangleExclamation } from "react-icons/fa6";
 import { LuX } from "react-icons/lu";
 import { Card, CardContent } from "../../ui/card";
 import { maskUri } from "@/utils/cameraUtil";
-import { ffprobeToTestResult, getStreamIssues } from "@/utils/streamIssues";
+import {
+  type FfprobeEntry,
+  ffprobeToTestResult,
+  getStreamIssues,
+} from "@/utils/streamIssues";
 
 type Step4ValidationProps = {
   wizardData: Partial<WizardFormData>;
@@ -70,21 +74,21 @@ export default function Step4Validation({
   const performStreamValidation = useCallback(
     async (stream: StreamConfig): Promise<TestResult> => {
       try {
-        const response = await axios.get("ffprobe", {
+        const response = await apiClient.get<FfprobeEntry[]>("ffprobe", {
           params: { paths: stream.url, detailed: true },
           timeout: 10000,
         });
 
         return ffprobeToTestResult(response.data?.[0]);
       } catch (error) {
-        const axiosError = error as {
+        const apiError = error as {
           response?: { data?: { message?: string; detail?: string } };
           message?: string;
         };
         const errorMessage =
-          axiosError.response?.data?.message ||
-          axiosError.response?.data?.detail ||
-          axiosError.message ||
+          apiError.response?.data?.message ||
+          apiError.response?.data?.detail ||
+          apiError.message ||
           "Connection failed";
 
         return { success: false, error: errorMessage };
@@ -94,15 +98,15 @@ export default function Step4Validation({
   );
 
   const checkBackchannel = useCallback(
-    async (go2rtcStreamId: string, useFfmpeg: boolean): Promise<boolean> => {
+    async (restreamId: string, useFfmpeg: boolean): Promise<boolean> => {
       // ffmpeg compatibility mode guarantees no backchannel connection
       if (useFfmpeg) {
         return false;
       }
 
       try {
-        const response = await axios.get<LiveStreamMetadata>(
-          `go2rtc/streams/${go2rtcStreamId}`,
+        const response = await apiClient.get<LiveStreamMetadata>(
+          `restream/streams/${restreamId}`,
         );
 
         const audioFeatures = detectCameraAudioFeatures(response.data, false);
@@ -170,7 +174,6 @@ export default function Step4Validation({
       results.set(stream.id, testResult);
     }
 
-    // Update wizard data with new test results
     if (results.size > 0) {
       const updatedStreams = streams.map((stream) => {
         const newResult = results.get(stream.id);
@@ -210,7 +213,6 @@ export default function Step4Validation({
 
     let hasBackchannelResult = false;
     if (candidateStreams.length > 0) {
-      // Check all candidate streams for backchannel support
       const backchanelChecks = candidateStreams.map((stream) => {
         const actualStreamId = registeredStreamIds.get(stream.id);
         return actualStreamId
@@ -222,7 +224,6 @@ export default function Step4Validation({
     }
     onUpdate({ hasBackchannel: hasBackchannelResult });
 
-    // Convert wizard data to final config format
     const configData = {
       cameraName: wizardData.cameraName,
       host: wizardData.host,
@@ -335,9 +336,9 @@ export default function Step4Validation({
                       <StreamPreview
                         stream={stream}
                         onBandwidthUpdate={handleBandwidthUpdate}
-                        onStreamRegistered={(go2rtcStreamId) => {
+                        onStreamRegistered={(restreamId) => {
                           setRegisteredStreamIds((prev) =>
-                            new Map(prev).set(stream.id, go2rtcStreamId),
+                            new Map(prev).set(stream.id, restreamId),
                           );
                         }}
                       />
@@ -396,7 +397,6 @@ export default function Step4Validation({
                     <Button
                       onClick={() => {
                         if (result?.success) {
-                          // Disconnect: clear the test result
                           onUpdate({
                             streams: streams.map((s) =>
                               s.id === stream.id
@@ -405,7 +405,6 @@ export default function Step4Validation({
                             ),
                           });
                         } else {
-                          // Test/Connect: perform validation
                           validateStream(stream);
                         }
                       }}
@@ -587,10 +586,10 @@ function BandwidthDisplay({
 type StreamPreviewProps = {
   stream: StreamConfig;
   onBandwidthUpdate?: (streamId: string, bandwidth: number) => void;
-  onStreamRegistered?: (go2rtcStreamId: string) => void;
+  onStreamRegistered?: (restreamId: string) => void;
 };
 
-// live stream preview using MSEPlayer with temp go2rtc streams
+// live stream preview using MSEPlayer with temporary restreams
 function StreamPreview({
   stream,
   onBandwidthUpdate,
@@ -611,28 +610,25 @@ function StreamPreview({
   );
 
   const handleReload = useCallback(async () => {
-    // Clean up old stream first
     if (streamId) {
-      axios.delete(`go2rtc/streams/${streamId}`).catch(() => {
-        // do nothing on cleanup errors - go2rtc won't consume the streams
+      apiClient.delete(`restream/streams/${streamId}`).catch(() => {
+        // do nothing on cleanup errors - the stream server won't consume the streams
       });
     }
 
-    // Reset state and create new stream ID
     setError(false);
     setRegistered(false);
     setStreamId(`wizard_${stream.id}_${Date.now()}`);
   }, [stream.id, streamId]);
 
   useEffect(() => {
-    // Register stream with go2rtc
     const streamUrl = stream.useFfmpeg ? `ffmpeg:${stream.url}` : stream.url;
-    axios
-      .put(`go2rtc/streams/${streamId}`, null, {
+    apiClient
+      .put(`restream/streams/${streamId}`, null, {
         params: { src: streamUrl },
       })
       .then(async () => {
-        // Add small delay to allow go2rtc api to run and initialize the stream
+        // Add small delay to allow stream server API to run and initialize the stream
         setTimeout(() => {
           setRegistered(true);
           onStreamRegistered?.(streamId);
@@ -642,10 +638,9 @@ function StreamPreview({
         setError(true);
       });
 
-    // Cleanup on unmount
     return () => {
-      axios.delete(`go2rtc/streams/${streamId}`).catch(() => {
-        // do nothing on cleanup errors - go2rtc won't consume the streams
+      apiClient.delete(`restream/streams/${streamId}`).catch(() => {
+        // do nothing on cleanup errors - the stream server won't consume the streams
       });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

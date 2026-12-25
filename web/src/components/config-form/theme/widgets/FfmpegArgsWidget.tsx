@@ -1,9 +1,9 @@
+import { getPath } from "@/utils/configData";
 import type { RJSFSchema, WidgetProps } from "@rjsf/utils";
 import useSWR from "swr";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import get from "lodash/get";
-import isEqual from "lodash/isEqual";
+import { isEqual } from "@/utils/isEqual";
 import { Input } from "@/components/ui/input";
 import { ConfigFormContext } from "@/types/configForm";
 import {
@@ -79,7 +79,7 @@ const getSchemaDefault = (
   }
 
   const schemaPath = fieldPath.split(".").flatMap((key) => ["properties", key]);
-  return get(rootSchema, [...schemaPath, "default"]);
+  return getPath(rootSchema, [...schemaPath, "default"]);
 };
 
 const resolveMode = (
@@ -201,7 +201,7 @@ export function FfmpegArgsWidget(props: WidgetProps) {
     ) {
       return undefined;
     }
-    return get(
+    return getPath(
       formContext.globalValue as Record<string, unknown>,
       globalFieldPath,
     );
@@ -220,7 +220,7 @@ export function FfmpegArgsWidget(props: WidgetProps) {
   const cameraFallbackValue = useMemo(
     () =>
       cameraFallbackPath && formContext?.fullCameraConfig
-        ? get(formContext.fullCameraConfig, cameraFallbackPath)
+        ? getPath(formContext.fullCameraConfig, cameraFallbackPath)
         : undefined,
     [cameraFallbackPath, formContext?.fullCameraConfig],
   );
@@ -247,7 +247,7 @@ export function FfmpegArgsWidget(props: WidgetProps) {
   // value, so input-scoped fields have no saved value to fall back to.
   const savedValue =
     !isInputScoped && globalFieldPath && formContext?.baselineFormData
-      ? get(formContext.baselineFormData, globalFieldPath)
+      ? getPath(formContext.baselineFormData, globalFieldPath)
       : undefined;
 
   const detectedMode = useMemo(() => {

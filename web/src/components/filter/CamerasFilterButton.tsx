@@ -8,7 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer";
 import FilterSwitch from "./FilterSwitch";
 import { FaVideo } from "react-icons/fa";
@@ -38,13 +38,11 @@ export function CamerasFilterButton({
   );
   const allowedCameras = useAllowedCameras();
 
-  // Filter cameras to only include those the user has access to
   const filteredCameras = useMemo(
     () => allCameras.filter((camera) => allowedCameras.includes(camera)),
     [allCameras, allowedCameras],
   );
 
-  // Filter groups to only include those with at least one allowed camera
   const filteredGroups = useMemo(
     () =>
       groups
@@ -76,8 +74,6 @@ export function CamerasFilterButton({
         : selectedCameras.length,
     });
   }, [selectedCameras, t]);
-
-  // ui
 
   useEffect(() => {
     setCurrentCameras(selectedCameras);

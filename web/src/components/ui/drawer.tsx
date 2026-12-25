@@ -1,18 +1,10 @@
 import * as React from "react";
-import { Drawer as DrawerPrimitive } from "vaul";
+import * as DrawerPrimitive from "@radix-ui/react-dialog";
+import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
 
-const Drawer = ({
-  shouldScaleBackground = true,
-  ...props
-}: React.ComponentProps<typeof DrawerPrimitive.Root>) => (
-  <DrawerPrimitive.Root
-    shouldScaleBackground={shouldScaleBackground}
-    {...props}
-  />
-);
-Drawer.displayName = "Drawer";
+const Drawer = DrawerPrimitive.Root;
 
 const DrawerTrigger = DrawerPrimitive.Trigger;
 
@@ -20,13 +12,57 @@ const DrawerPortal = DrawerPrimitive.Portal;
 
 const DrawerClose = DrawerPrimitive.Close;
 
+// Keep dragging on the handle so scrolling lists and sliders retain touch input.
+function DrawerHandle() {
+  const { t } = useTranslation("common");
+  const startY = React.useRef(0);
+  const dragged = React.useRef(false);
+
+  return (
+    <DrawerClose
+      aria-label={t("button.close")}
+      className="mx-auto flex h-8 w-32 shrink-0 touch-none items-center justify-center"
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        startY.current = event.clientY;
+        dragged.current = false;
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const handle = event.currentTarget;
+        if (!handle.hasPointerCapture(event.pointerId)) return;
+        const offset = event.clientY - startY.current;
+        if (Math.abs(offset) > 5) dragged.current = true;
+        handle.parentElement!.style.translate = `0 ${Math.max(0, offset)}px`;
+      }}
+      onPointerUp={(event) => {
+        const handle = event.currentTarget;
+        if (!handle.hasPointerCapture(event.pointerId)) return;
+        if (event.clientY - startY.current >= 60) handle.click();
+      }}
+      onLostPointerCapture={(event) => {
+        event.currentTarget.parentElement!.style.translate = "";
+      }}
+      onClick={(event) => {
+        // A captured pointer can generate a click even after a short drag.
+        if (dragged.current && event.detail > 0) event.preventDefault();
+      }}
+    >
+      <span className="h-2 w-[100px] rounded-full bg-muted" />
+    </DrawerClose>
+  );
+}
+
 const DrawerOverlay = React.forwardRef<
   React.ElementRef<typeof DrawerPrimitive.Overlay>,
   React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Overlay>
 >(({ className, ...props }, ref) => (
   <DrawerPrimitive.Overlay
     ref={ref}
-    className={cn("fixed inset-0 z-50 bg-black/80", className)}
+    className={cn(
+      "fixed inset-0 z-50 bg-black/80 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+      className,
+    )}
     {...props}
   />
 ));
@@ -40,14 +76,15 @@ const DrawerContent = React.forwardRef<
     <DrawerOverlay />
     <DrawerPrimitive.Content
       ref={ref}
+      data-drawer=""
       className={cn(
-        "fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto flex-col rounded-t-[10px] border border-b-0 bg-background",
+        "fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto flex-col rounded-t-[10px] border border-b-0 bg-background duration-200 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-bottom data-[state=open]:animate-in data-[state=open]:slide-in-from-bottom",
         className,
         "pb-[calc(0.25rem+env(safe-area-inset-bottom))]",
       )}
       {...props}
     >
-      <div className="mx-auto mt-4 h-2 w-[100px] shrink-0 rounded-full bg-muted" />
+      <DrawerHandle />
       {children}
     </DrawerPrimitive.Content>
   </DrawerPortal>

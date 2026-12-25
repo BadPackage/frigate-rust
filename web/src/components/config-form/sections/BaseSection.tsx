@@ -1,6 +1,7 @@
 // Base Section Component for config form sections
 // Used as a foundation for reusable section components
 
+import { getPath, removePath } from "@/utils/configData";
 import {
   useMemo,
   useCallback,
@@ -10,7 +11,7 @@ import {
   useContext,
 } from "react";
 import useSWR, { mutate as swrMutate } from "swr";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import sectionRenderers, {
@@ -35,10 +36,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { LuChevronDown, LuChevronRight } from "react-icons/lu";
 import Heading from "@/components/ui/heading";
-import get from "lodash/get";
-import cloneDeep from "lodash/cloneDeep";
-import omit from "lodash/omit";
-import isEqual from "lodash/isEqual";
+import { isEqual } from "@/utils/isEqual";
 import {
   Collapsible,
   CollapsibleContent,
@@ -265,7 +263,6 @@ export function ConfigSection({
     [effectiveLevel, cameraName, effectiveSectionPath],
   );
 
-  // Use pending data from parent if available, otherwise use local state
   const [localPendingData, setLocalPendingData] =
     useState<ConfigSectionData | null>(null);
   const [pendingOverrides, setPendingOverrides] = useState<
@@ -323,11 +320,9 @@ export function ConfigSection({
   // Default: show title for camera level (since it might be collapsible), hide for global
   const shouldShowTitle = showTitle ?? effectiveLevel === "camera";
 
-  // Fetch config
   const { data: config, mutate: refreshConfig } =
     useSWR<FrigateConfig>("config");
 
-  // Get section schema using cached hook
   const sectionSchema = useSectionSchema(sectionPath, effectiveLevel);
 
   // Apply special case handling for sections with problematic schema defaults.
@@ -356,7 +351,6 @@ export function ConfigSection({
     [sectionPath, level, sectionSchema, config, effectiveLevel, cameraName],
   );
 
-  // Get override status (camera vs global)
   const { isOverridden, globalValue, cameraValue } = useConfigOverride({
     config,
     cameraName: effectiveLevel === "camera" ? cameraName : undefined,
@@ -364,7 +358,6 @@ export function ConfigSection({
     compareFields: sectionConfig.overrideFields,
   });
 
-  // Check if the active profile overrides the base config for this section
   const profileOverridesSection = useMemo(() => {
     if (!profileName || !cameraName || !config) return false;
     const profileData = config.cameras?.[cameraName]?.profiles?.[profileName];
@@ -390,7 +383,7 @@ export function ConfigSection({
         sectionPath,
       );
       if (profileName) {
-        const profileOverrides = get(
+        const profileOverrides = getPath(
           config.cameras?.[cameraName],
           `profiles.${profileName}.${sectionPath}`,
         );
@@ -405,7 +398,7 @@ export function ConfigSection({
       return baseValue;
     }
 
-    return get(config, sectionPath);
+    return getPath(config, sectionPath);
   }, [config, cameraName, sectionPath, effectiveLevel, profileName]);
 
   const rawFormData = useMemo<ConfigSectionData>(() => {
@@ -468,7 +461,7 @@ export function ConfigSection({
 
   const baselineSnapshot = useMemo(() => {
     if (!pendingData) {
-      const snapshot = cloneDeep(formData as ConfigSectionData);
+      const snapshot = structuredClone(formData as ConfigSectionData);
       baselineByKeyRef.current[pendingDataKey] = snapshot;
       return snapshot;
     }
@@ -478,7 +471,7 @@ export function ConfigSection({
       return cached;
     }
 
-    const snapshot = cloneDeep(formData as ConfigSectionData);
+    const snapshot = structuredClone(formData as ConfigSectionData);
     baselineByKeyRef.current[pendingDataKey] = snapshot;
     return snapshot;
   }, [formData, pendingData, pendingDataKey]);
@@ -512,7 +505,9 @@ export function ConfigSection({
   // deleting an absent key fails. Non-default values must come from the YAML.
   const globalDiffersFromDefaults = useMemo(() => {
     if (!modifiedSchema) return true;
-    const current = omit(compareBaseData, sectionConfig.runtimeFields ?? []);
+    const current = structuredClone(compareBaseData);
+    for (const field of sectionConfig.runtimeFields ?? [])
+      removePath(current, field);
     const defaults = applySchemaDefaults(modifiedSchema, objectShape(current));
     return buildOverrides(current, undefined, defaults) !== undefined;
   }, [compareBaseData, modifiedSchema, sectionConfig.runtimeFields]);
@@ -542,7 +537,6 @@ export function ConfigSection({
       setPendingOverrides(undefined);
       setDirtyOverrides(undefined);
 
-      // Reset local pending data when switching sections/cameras
       if (onPendingDataChange === undefined) {
         setPendingData(null);
       }
@@ -566,7 +560,6 @@ export function ConfigSection({
     }
   }, [formKey]);
 
-  // Track if there are unsaved changes
   const hasChanges = useMemo(() => {
     const pendingChanged = pendingData
       ? !isEqual(formData, pendingData) ||
@@ -592,7 +585,6 @@ export function ConfigSection({
     onStatusChange,
   ]);
 
-  // Handle form data change
   const handleChange = useCallback(
     (data: unknown) => {
       if (isResettingRef.current) {
@@ -657,13 +649,12 @@ export function ConfigSection({
   const orderedMapsKeyOrder = useMemo(
     () =>
       (orderedMaps ?? []).map((path) => {
-        const value = get(currentFormData, path);
+        const value = getPath(currentFormData, path);
         return value && typeof value === "object" ? Object.keys(value) : [];
       }),
     [currentFormData, orderedMaps],
   );
 
-  // Build context for conditional messages
   const messageContext = useMemo<MessageConditionContext | undefined>(() => {
     if (!config || !currentFormData) return undefined;
     return {
@@ -729,7 +720,6 @@ export function ConfigSection({
     setFormKey((prev) => prev + 1);
   }, [setPendingData, setPendingOverrides, setDirtyOverrides]);
 
-  // Handle save button click
   const handleSave = useCallback(async () => {
     if (!pendingData) return;
 
@@ -773,13 +763,16 @@ export function ConfigSection({
           : requiresRestartForOverrides(sanitizedOverrides);
 
       const configData = buildConfigDataForPath(basePath, sanitizedOverrides);
-      const response = await axios.put("config/set", {
-        requires_restart: needsRestart ? 1 : 0,
-        update_topic: updateTopic,
-        config_data: configData,
-        ...(replacePaths.length > 0 ? { replace_paths: replacePaths } : {}),
-        ...(skipSave ? { skip_save: true } : {}),
-      });
+      const response = await apiClient.put<{ restream_synced?: boolean }>(
+        "config/set",
+        {
+          requires_restart: needsRestart ? 1 : 0,
+          update_topic: updateTopic,
+          config_data: configData,
+          ...(replacePaths.length > 0 ? { replace_paths: replacePaths } : {}),
+          ...(skipSave ? { skip_save: true } : {}),
+        },
+      );
 
       if (skipSave) {
         toast.success(
@@ -815,7 +808,7 @@ export function ConfigSection({
             ),
           },
         );
-      } else if (response.data?.go2rtc_synced === false) {
+      } else if (response.data?.restream_synced === false) {
         toast.warning(t("toast.go2rtcSyncFailed", { ns: "views/settings" }));
       } else {
         toast.success(
@@ -831,8 +824,7 @@ export function ConfigSection({
       setPendingData(null);
       onSave?.();
     } catch (error) {
-      // Parse Pydantic validation errors from API response
-      if (axios.isAxiosError(error) && error.response?.data) {
+      if (apiClient.isApiError(error) && error.response?.data) {
         const responseData = error.response.data;
         if (responseData.detail && Array.isArray(responseData.detail)) {
           const validationMessages = responseData.detail
@@ -905,7 +897,7 @@ export function ConfigSection({
 
       const configData = buildConfigDataForPath(basePath, "");
 
-      await axios.put("config/set", {
+      await apiClient.put("config/set", {
         requires_restart: requiresRestart ? 1 : 0,
         update_topic: updateTopic,
         config_data: configData,
@@ -980,7 +972,6 @@ export function ConfigSection({
       sectionConfig?.renderers ?? sectionRenderers?.[sectionPath];
     if (!baseRenderers) return undefined;
 
-    // Create wrapper that injects runtime props
     return Object.fromEntries(
       Object.entries(baseRenderers).map(([key, RendererComponent]) => [
         key,
@@ -995,7 +986,6 @@ export function ConfigSection({
                 // Component signaled changes but we don't have pending data yet
                 // This can happen when the component manages its own state
               } else if (!hasChanges && currentPending) {
-                // Component signaled no changes, clear pending
                 setPendingData(null);
               }
             }}
@@ -1037,7 +1027,6 @@ export function ConfigSection({
     return null;
   }
 
-  // Get section title from config namespace
   const defaultTitle =
     sectionPath.charAt(0).toUpperCase() +
     sectionPath.slice(1).replace(/_/g, " ");

@@ -24,7 +24,7 @@ import { useCallback, useMemo, useState } from "react";
 import useSWR from "swr";
 import { TimezoneAwareCalendar } from "./ReviewActivityCalendar";
 import { FaCalendarAlt } from "react-icons/fa";
-import { isDesktop, isIOS, isMobile } from "react-device-detect";
+import { isDesktop, isIOS, isMobile } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 
 type ShareTimestampDialogProps = {

@@ -2,7 +2,7 @@ import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import type { HwaccelFamily, HwaccelRecommendation } from "@/types/hardware";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -143,7 +143,7 @@ export default function SetupHwAccel({
 
     setSaving(true);
     try {
-      await axios.put("config/set", {
+      await apiClient.put("config/set", {
         config_data: configData,
         requires_restart: 1,
       });

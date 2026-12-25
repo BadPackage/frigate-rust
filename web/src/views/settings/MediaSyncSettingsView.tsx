@@ -5,7 +5,7 @@ import { Separator } from "@/components/ui/separator";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { useJobStatus } from "@/api/ws";
 import { Switch } from "@/components/ui/switch";
@@ -37,7 +37,6 @@ export default function MediaSyncSettingsView() {
     { id: "recordings", label: t("maintenance.sync.recordings") },
   ];
 
-  // Subscribe to media sync status via WebSocket
   const { payload: currentJob } = useJobStatus<MediaSyncResults>("media_sync");
   const mediaSyncResults = currentJob?.results;
 
@@ -66,20 +65,12 @@ export default function MediaSyncSettingsView() {
     setIsSubmitting(true);
 
     try {
-      const response = await axios.post(
-        "/media/sync",
-        {
-          dry_run: dryRun,
-          media_types: selectedMediaTypes,
-          force: force,
-          verbose: verbose,
-        },
-        {
-          headers: {
-            "Content-Type": "application/json",
-          },
-        },
-      );
+      const response = await apiClient.post("/media/sync", {
+        dry_run: dryRun,
+        media_types: selectedMediaTypes,
+        force: force,
+        verbose: verbose,
+      });
 
       if (response.status === 202) {
         toast.success(t("maintenance.sync.started"), {
@@ -89,7 +80,7 @@ export default function MediaSyncSettingsView() {
       }
     } catch (error) {
       const alreadyRunning =
-        axios.isAxiosError(error) && error.response?.status === 409;
+        apiClient.isApiError(error) && error.response?.status === 409;
       toast.error(
         t(
           alreadyRunning
@@ -135,7 +126,6 @@ export default function MediaSyncSettingsView() {
                 </div>
               </div>
               <div className="space-y-6">
-                {/* Media Types Selection */}
                 <div>
                   <Label className="mb-2 flex flex-row items-center text-base">
                     {t("maintenance.sync.mediaTypes")}
@@ -185,7 +175,6 @@ export default function MediaSyncSettingsView() {
                   </div>
                 </div>
 
-                {/* Options */}
                 <div className="space-y-4 max-w-md">
                   <div className="flex flex-col">
                     <div className="flex flex-row items-center justify-between gap-4">
@@ -247,7 +236,6 @@ export default function MediaSyncSettingsView() {
                   </div>
                 </div>
 
-                {/* Action Buttons */}
                 <div className="flex w-full flex-row items-center gap-2 pt-2 md:w-[50%]">
                   <Button
                     onClick={handleStartSync}
@@ -296,7 +284,6 @@ export default function MediaSyncSettingsView() {
                   </div>
                 </div>
 
-                {/* Current Job Status */}
                 <div className="space-y-2 text-sm">
                   {currentJob?.start_time && (
                     <div className="flex gap-1">
@@ -326,7 +313,6 @@ export default function MediaSyncSettingsView() {
                         {t("maintenance.sync.results")}
                       </p>
                       <div className="rounded-md border border-secondary">
-                        {/* Individual media type results */}
                         <div className="divide-y divide-secondary">
                           {Object.entries(mediaSyncResults)
                             .filter(([key]) => key !== "totals")
@@ -420,7 +406,6 @@ export default function MediaSyncSettingsView() {
                               );
                             })}
                         </div>
-                        {/* Totals */}
                         {mediaSyncResults.totals && (
                           <div className="border-t border-secondary bg-background_alt p-3">
                             <p className="mb-1 font-medium">

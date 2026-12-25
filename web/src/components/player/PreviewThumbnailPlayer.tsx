@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useApiHost } from "@/api";
 import { isCurrentOrPreviousHour } from "@/utils/dateUtil";
 import {
@@ -10,11 +16,10 @@ import { getIconForLabel } from "@/utils/iconUtil";
 import TimeAgo from "../dynamic/TimeAgo";
 import useSWR from "swr";
 import { FrigateConfig } from "@/types/frigateConfig";
-import { isIOS, isMobile, isSafari } from "react-device-detect";
+import { isIOS, isMobile, isSafari } from "@/utils/device";
 import Chip from "@/components/indicators/Chip";
 import { useFormattedTimestamp, use24HourTime } from "@/hooks/use-date-utils";
 import useImageLoaded from "@/hooks/use-image-loaded";
-import { useSwipeable } from "react-swipeable";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import ImageLoadingIndicator from "../indicators/ImageLoadingIndicator";
 import useContextMenu from "@/hooks/use-contextmenu";
@@ -54,8 +59,6 @@ export default function PreviewThumbnailPlayer({
   const { data: config } = useSWR<FrigateConfig>("config");
   const [imgRef, imgLoaded, onImgLoad] = useImageLoaded();
 
-  // interaction
-
   const [ignoreClick, setIgnoreClick] = useState(false);
   const handleOnClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -73,20 +76,25 @@ export default function PreviewThumbnailPlayer({
     }
   }, [review, setReviewed]);
 
-  const swipeHandlers = useSwipeable({
-    onSwipedLeft: () => {
-      setPlayback(false);
-      handleSetReviewed();
-    },
-    onSwipedRight: () => setPlayback(true),
-    preventScrollOnSwipe: true,
-  });
+  const swipeStart = useRef<React.Touch | null>(null);
+  const handleTouchEnd = (event: React.TouchEvent) => {
+    const start = swipeStart.current;
+    swipeStart.current = null;
+    if (!start) return;
+    const end = event.changedTouches[0];
+    const dx = end.clientX - start.clientX;
+    if (
+      Math.abs(dx) < 10 ||
+      Math.abs(dx) <= Math.abs(end.clientY - start.clientY)
+    )
+      return;
+    setPlayback(dx > 0);
+    if (dx < 0) handleSetReviewed();
+  };
 
   useContextMenu(imgRef, () => {
     onClick(review, true, false);
   });
-
-  // playback
 
   const relevantPreview = useMemo(() => {
     if (!allPreviews) {
@@ -134,8 +142,6 @@ export default function PreviewThumbnailPlayer({
     }
   }, [allPreviews, review, timeRange]);
 
-  // Hover Playback
-
   const [hoverTimeout, setHoverTimeout] = useState<NodeJS.Timeout | null>();
   const [playback, setPlayback] = useState(false);
   const [tooltipHovering, setTooltipHovering] = useState(false);
@@ -178,11 +184,8 @@ export default function PreviewThumbnailPlayer({
         onTimeUpdate(undefined);
       }
     }
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isHovered, scrollLock, tooltipHovering]);
-
-  // date
 
   const is24Hour = use24HourTime(config);
   const formattedDate = useFormattedTimestamp(
@@ -201,7 +204,7 @@ export default function PreviewThumbnailPlayer({
 
   return (
     <div
-      className="relative size-full cursor-pointer"
+      className="relative size-full cursor-pointer touch-pan-y touch-pinch-zoom"
       onMouseOver={isMobile ? undefined : () => setIsHovered(true)}
       onMouseLeave={isMobile ? undefined : () => setIsHovered(false)}
       onClick={handleOnClick}
@@ -210,7 +213,14 @@ export default function PreviewThumbnailPlayer({
           window.open(`${baseUrl}review?id=${review.id}`, "_blank")?.focus();
         }
       }}
-      {...swipeHandlers}
+      onTouchStart={(event) => {
+        swipeStart.current =
+          event.touches.length === 1 ? event.touches[0] : null;
+      }}
+      onTouchCancel={() => {
+        swipeStart.current = null;
+      }}
+      onTouchEnd={handleTouchEnd}
     >
       {playingBack && (
         <div className="absolute inset-0 animate-in fade-in">
@@ -421,8 +431,6 @@ function PreviewContent({
   isPlayingBack,
   onTimeUpdate,
 }: PreviewContentProps) {
-  // preview
-
   if (relevantPreview) {
     return (
       <VideoPreview

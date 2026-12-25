@@ -13,7 +13,7 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from "@/components/ui/hover-card";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,7 +27,7 @@ import MotionMaskEditPane from "@/components/settings/MotionMaskEditPane";
 import ObjectMaskEditPane from "@/components/settings/ObjectMaskEditPane";
 import PolygonItem from "@/components/settings/PolygonItem";
 import { Link } from "react-router-dom";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 
 import { useSearchEffect } from "@/hooks/use-overlay-state";
 import { useTranslation } from "react-i18next";
@@ -38,14 +38,12 @@ import { ProfileState } from "@/types/profile";
 type MasksAndZoneViewProps = {
   selectedCamera: string;
   selectedZoneMask?: PolygonType[];
-  setUnsavedChanges: React.Dispatch<React.SetStateAction<boolean>>;
   profileState?: ProfileState;
 };
 
 export default function MasksAndZonesView({
   selectedCamera,
   selectedZoneMask,
-  setUnsavedChanges,
   profileState,
 }: MasksAndZoneViewProps) {
   const { t } = useTranslation(["views/settings"]);
@@ -72,9 +70,7 @@ export default function MasksAndZonesView({
   const [activeLine, setActiveLine] = useState<number | undefined>();
   const [snapPoints, setSnapPoints] = useState(false);
 
-  // Profile state
-  const currentEditingProfile =
-    profileState?.editingProfile[selectedCamera] ?? null;
+  const currentEditingProfile = profileState?.currentProfile ?? null;
 
   const cameraConfig = useMemo(() => {
     if (config && selectedCamera) {
@@ -191,15 +187,13 @@ export default function MasksAndZonesView({
     setEditingPolygons([...allPolygons]);
     setActivePolygonIndex(undefined);
     setHoveredPolygonIndex(null);
-    setUnsavedChanges(false);
     document.title = t("documentTitle.masksAndZones");
-  }, [allPolygons, setUnsavedChanges, t]);
+  }, [allPolygons, t]);
 
   const handleSave = useCallback(() => {
     setAllPolygons([...(editingPolygons ?? [])]);
     setHoveredPolygonIndex(null);
-    setUnsavedChanges(false);
-  }, [editingPolygons, setUnsavedChanges]);
+  }, [editingPolygons]);
 
   const handlePolygonDeleted = useCallback(() => {
     // Temporarily clear the edit pane guard so the useEffect that
@@ -219,19 +213,22 @@ export default function MasksAndZonesView({
       setActivePolygonIndex(undefined);
       setEditPane(undefined);
     }
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoading]);
 
   const handleCopyCoordinates = useCallback(
-    (index: number) => {
+    async (index: number) => {
       if (allPolygons && scaledWidth && scaledHeight) {
         const poly = allPolygons[index];
-        copy(
+        const copied = await copy(
           interpolatePoints(poly.points, scaledWidth, scaledHeight, 1, 1)
             .map((point) => `${point[0]},${point[1]}`)
             .join(","),
         );
+        if (!copied) {
+          toast.error(t("error.copyFailed", { ns: "common" }));
+          return;
+        }
         toast.success(
           t("masksAndZones.toast.success.copyCoordinates", {
             polyName: poly.name,
@@ -244,7 +241,6 @@ export default function MasksAndZonesView({
     [allPolygons, scaledHeight, scaledWidth, t],
   );
 
-  // Helper to dim colors for base polygons in profile mode
   const dimColor = useCallback(
     (color: number[]): number[] => {
       if (!currentEditingProfile) return color;
@@ -270,7 +266,6 @@ export default function MasksAndZonesView({
       const baseZones = (cameraConfig.base_config?.zones ??
         cameraConfig.zones) as typeof cameraConfig.zones;
 
-      // Build base zone names set for source tracking
       const baseZoneNames = new Set(Object.keys(baseZones));
       const profileZoneNames = new Set(Object.keys(profileData?.zones ?? {}));
       const baseMotionMaskNames = new Set(Object.keys(baseMotion.mask || {}));
@@ -308,7 +303,6 @@ export default function MasksAndZonesView({
         }
       }
 
-      // Add profile-only zones
       if (profileData?.zones) {
         for (const [name, zoneData] of Object.entries(profileData.zones)) {
           if (!baseZoneNames.has(name)) {
@@ -350,7 +344,6 @@ export default function MasksAndZonesView({
         zoneIndex++;
       }
 
-      // Merge motion masks
       const mergedMotionMasks = new Map<
         string,
         {
@@ -415,7 +408,6 @@ export default function MasksAndZonesView({
         motionMaskIndex++;
       }
 
-      // Merge global object masks
       const mergedGlobalObjectMasks = new Map<
         string,
         {
@@ -485,7 +477,6 @@ export default function MasksAndZonesView({
 
       objectMaskIndex = globalObjectMasks.length;
 
-      // Build per-object filter mask names for profile tracking
       const baseFilterMaskNames = new Set<string>();
       for (const [, filterConfig] of Object.entries(
         baseObjects.filters || {},
@@ -510,7 +501,6 @@ export default function MasksAndZonesView({
         }
       }
 
-      // Per-object filter masks (base)
       const objectMasks: Polygon[] = Object.entries(baseObjects.filters || {})
         .filter(
           ([, filterConfig]) =>
@@ -530,7 +520,6 @@ export default function MasksAndZonesView({
                 : "base";
               const isBase = source === "base" && !!currentEditingProfile;
 
-              // If override, use profile data
               const finalData =
                 source === "override" && profileData?.objects?.filters
                   ? (profileData.objects.filters[objectName]?.mask?.[maskId] ??
@@ -565,7 +554,6 @@ export default function MasksAndZonesView({
           );
         });
 
-      // Add profile-only per-object filter masks
       if (profileData?.objects?.filters) {
         for (const [objectName, filterConfig] of Object.entries(
           profileData.objects.filters,
@@ -655,7 +643,6 @@ export default function MasksAndZonesView({
     if (editPane === undefined) {
       setEditingPolygons([...allPolygons]);
     }
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setEditingPolygons, allPolygons]);
 
@@ -666,7 +653,6 @@ export default function MasksAndZonesView({
     }
   }, [selectedCamera]);
 
-  // Cancel editing when profile selection changes
   useEffect(() => {
     if (editPaneRef.current !== undefined) {
       handleCancel();
@@ -675,47 +661,48 @@ export default function MasksAndZonesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentEditingProfile]);
 
-  useSearchEffect("object_mask", (coordinates: string) => {
-    if (!scaledWidth || !scaledHeight || isLoading || !polygonsInitialized) {
-      return false;
-    }
-    // convert box points string to points array
-    const points = coordinates.split(",").map((p) => parseFloat(p));
+  useSearchEffect(
+    "object_mask",
+    (coordinates: string) => {
+      if (!scaledWidth || !scaledHeight || isLoading || !polygonsInitialized) {
+        return false;
+      }
+      const points = coordinates.split(",").map((p) => parseFloat(p));
 
-    const [x1, y1, w, h] = points;
+      const [x1, y1, w, h] = points;
 
-    // bottom center
-    const centerX = x1 + w / 2;
-    const bottomY = y1 + h;
+      const centerX = x1 + w / 2;
+      const bottomY = y1 + h;
 
-    const centerXAbs = centerX * scaledWidth;
-    const bottomYAbs = bottomY * scaledHeight;
+      const centerXAbs = centerX * scaledWidth;
+      const bottomYAbs = bottomY * scaledHeight;
 
-    // padding and clamp
-    const minPadding = 0.1 * w * scaledWidth;
-    const maxPadding = 0.3 * w * scaledWidth;
-    const padding = Math.min(
-      Math.max(minPadding, 0.15 * w * scaledWidth),
-      maxPadding,
-    );
+      const minPadding = 0.1 * w * scaledWidth;
+      const maxPadding = 0.3 * w * scaledWidth;
+      const padding = Math.min(
+        Math.max(minPadding, 0.15 * w * scaledWidth),
+        maxPadding,
+      );
 
-    const top = Math.max(0, bottomYAbs - padding);
-    const bottom = Math.min(scaledHeight, bottomYAbs + padding);
-    const left = Math.max(0, centerXAbs - padding);
-    const right = Math.min(scaledWidth, centerXAbs + padding);
+      const top = Math.max(0, bottomYAbs - padding);
+      const bottom = Math.min(scaledHeight, bottomYAbs + padding);
+      const left = Math.max(0, centerXAbs - padding);
+      const right = Math.min(scaledWidth, centerXAbs + padding);
 
-    const paddedBox = [
-      [left, top],
-      [right, top],
-      [right, bottom],
-      [left, bottom],
-    ];
+      const paddedBox = [
+        [left, top],
+        [right, top],
+        [right, bottom],
+        [left, bottom],
+      ];
 
-    setEditPane("object_mask");
-    setActivePolygonIndex(undefined);
-    handleNewPolygon("object_mask", paddedBox);
-    return true;
-  });
+      setEditPane("object_mask");
+      setActivePolygonIndex(undefined);
+      handleNewPolygon("object_mask", paddedBox);
+      return true;
+    },
+    true,
+  );
 
   useEffect(() => {
     document.title = t("documentTitle.masksAndZones");

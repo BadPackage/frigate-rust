@@ -16,7 +16,7 @@ import { REVIEW_PADDING } from "@/types/review";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { useCallback, useState } from "react";
 import { useIsAdmin } from "@/hooks/use-is-admin";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Button } from "../ui/button";
 
@@ -54,7 +54,7 @@ export default function EventMenu({
     (event: Event) => {
       setIsStarting(true);
 
-      axios
+      apiClient
         .post("debug_replay/start", {
           camera: event.camera,
           start_time: (event.start_time ?? 0) - REVIEW_PADDING,

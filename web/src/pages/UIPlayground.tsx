@@ -28,12 +28,11 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useNavigate } from "react-router-dom";
 import SummaryTimeline from "@/components/timeline/SummaryTimeline";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 import IconPicker, { IconElement } from "@/components/icons/IconPicker";
 import { useTimelineZoom } from "@/hooks/use-timeline-zoom";
 import ObjectPathPlotter from "@/components/overlay/detail/ObjectPathPlotter";
 
-// Color data
 const colors = [
   "background",
   "foreground",
@@ -159,7 +158,6 @@ function UIPlayground() {
     setMockMotionData(generateRandomMotionAudioData());
   }, []);
 
-  // Calculate minimap start and end times based on events
   const minimapStartTime = useMemo(() => {
     if (mockEvents && mockEvents.length > 0) {
       return Math.min(...mockEvents.map((event) => event.start_time));

@@ -12,9 +12,9 @@ import {
 import { Label } from "../ui/label";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { Button } from "../ui/button";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { Drawer, DrawerContent, DrawerTrigger } from "../ui/drawer";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -80,7 +80,7 @@ export function DebugReplayContent({
   const handleStopActive = useCallback(() => {
     setIsStopping(true);
 
-    axios
+    apiClient
       .post("debug_replay/stop")
       .catch((error) => {
         // 400 means no session is active, e.g. startup failed and the
@@ -145,7 +145,6 @@ export function DebugReplayContent({
         </Alert>
       )}
 
-      {/* Time range */}
       <div className="mt-4 flex flex-col gap-2">
         <RadioGroup
           className="mt-2 flex flex-col gap-4"
@@ -173,7 +172,6 @@ export function DebugReplayContent({
         </RadioGroup>
       </div>
 
-      {/* Custom time inputs */}
       {selectedOption === "custom" && (
         <CustomTimeSelector
           latestTime={latestTime}
@@ -271,7 +269,7 @@ export default function DebugReplayDialog({
 
     setIsStarting(true);
 
-    axios
+    apiClient
       .post("debug_replay/start", {
         camera: camera,
         start_time: range.after,

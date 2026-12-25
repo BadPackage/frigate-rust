@@ -21,7 +21,7 @@ import { FiMoreVertical } from "react-icons/fi";
 import useSWR from "swr";
 import Heading from "@/components/ui/heading";
 import { useOverlayState } from "@/hooks/use-overlay-state";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import {
   DropdownMenu,
@@ -65,13 +65,9 @@ export default function ModelSelectionView({
     },
   );
 
-  // title
-
   useEffect(() => {
     document.title = t("documentTitle");
   }, [t]);
-
-  // data
 
   const classificationConfigs = useMemo(() => {
     if (!config) {
@@ -94,8 +90,6 @@ export default function ModelSelectionView({
       return false;
     });
   }, [classificationConfigs, pageToggle]);
-
-  // new model wizard
 
   const [newModel, setNewModel] = useState(false);
 
@@ -221,8 +215,8 @@ function ModelCard({ config, onClick, onUpdate, onDelete }: ModelCardProps) {
 
   const handleDelete = useCallback(async () => {
     try {
-      await axios.delete(`classification/${config.name}`);
-      await axios.put("/config/set", {
+      await apiClient.delete(`classification/${config.name}`);
+      await apiClient.put("/config/set", {
         requires_restart: 0,
         update_topic: `config/classification/custom/${config.name}`,
         config_data: {

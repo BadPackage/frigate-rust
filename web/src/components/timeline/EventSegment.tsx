@@ -14,7 +14,7 @@ import {
   HoverCardTrigger,
 } from "../ui/hover-card";
 import { HoverCardPortal } from "@radix-ui/react-hover-card";
-import scrollIntoView from "scroll-into-view-if-needed";
+import { scrollIntoViewIfNeeded } from "@/utils/browserUtil";
 import { MinimapBounds, Tick, Timestamp } from "./segment-metadata";
 import useTapUtils from "@/hooks/use-tap-utils";
 import ReviewCard from "../card/ReviewCard";
@@ -63,7 +63,6 @@ export function EventSegment({
 
   const severity = useMemo(
     () => getSeverity(segmentTime, displaySeverityType),
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [getSeverity, segmentTime],
   );
@@ -83,7 +82,6 @@ export function EventSegment({
     if (eventStart) {
       return alignStartDateToTimeline(eventStart);
     }
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [getEventStart, segmentTime]);
 
@@ -132,12 +130,10 @@ export function EventSegment({
   const firstMinimapSegmentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // Check if the first segment is out of view
     const firstSegment = firstMinimapSegmentRef.current;
     if (firstSegment && showMinimap && isFirstSegmentInMinimap) {
       scrollToSegment(alignedMinimapStartTime);
     }
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showMinimap, isFirstSegmentInMinimap, events, segmentDuration]);
 
@@ -173,14 +169,12 @@ export function EventSegment({
         `[data-segment-start="${startTimestamp - segmentDuration}"] .review-item-ring`,
       );
       if (element instanceof HTMLElement) {
-        scrollIntoView(element, {
-          scrollMode: "if-needed",
+        scrollIntoViewIfNeeded(element, {
           behavior: "smooth",
         });
         element.classList.add(`outline-severity_${severityType}`);
         element.classList.remove("outline-transparent");
 
-        // Remove the classes after a short timeout
         setTimeout(() => {
           element.classList.remove(`outline-severity_${severityType}`);
           element.classList.add("outline-transparent");
@@ -191,7 +185,6 @@ export function EventSegment({
         setHandlebarTime(startTimestamp);
       }
     }
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startTimestamp]);
 

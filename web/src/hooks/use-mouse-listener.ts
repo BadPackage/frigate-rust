@@ -1,5 +1,5 @@
 import { MutableRefObject, useCallback, useEffect, useState } from "react";
-import { isMobile } from "react-device-detect";
+import { isMobile } from "@/utils/device";
 
 export function useScrollLockout(ref: MutableRefObject<HTMLElement | null>) {
   const [scrollLock, setScrollLockout] = useState(false);

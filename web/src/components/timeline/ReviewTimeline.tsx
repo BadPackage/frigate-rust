@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isIOS, isMobile } from "react-device-detect";
+import { isIOS, isMobile } from "@/utils/device";
 import { Button } from "../ui/button";
 import { LuZoomIn, LuZoomOut } from "react-icons/lu";
 import { useTranslation } from "react-i18next";
@@ -88,7 +88,6 @@ export function ReviewTimeline({
   const exportEndRef = useRef<HTMLDivElement>(null);
   const exportEndTimeRef = useRef<HTMLDivElement>(null);
 
-  // Use provided zoom levels or fallback to empty array
   const zoomLevels = possibleZoomLevels ?? [];
 
   const currentZoomLevelIndex =

@@ -4,7 +4,7 @@ import Wrapper from "@/components/Wrapper";
 import Sidebar from "@/components/navigation/Sidebar";
 import CommandMenu from "@/components/menu/CommandMenu";
 
-import { isDesktop, isIOS, isMobile } from "react-device-detect";
+import { isDesktop, isIOS, isMobile } from "@/utils/device";
 import Statusbar from "./components/Statusbar";
 import Bottombar from "./components/navigation/Bottombar";
 import { lazy, useContext, useEffect, useState } from "react";
@@ -27,12 +27,13 @@ const Explore = lazy(() => import("@/pages/Explore"));
 const Exports = lazy(() => import("@/pages/Exports"));
 const ConfigEditor = lazy(() => import("@/pages/ConfigEditor"));
 const System = lazy(() => import("@/pages/System"));
+const Manage = lazy(() => import("@/pages/Manage"));
 const Settings = lazy(() => import("@/pages/Settings"));
 const UIPlayground = lazy(() => import("@/pages/UIPlayground"));
 const FaceLibrary = lazy(() => import("@/pages/FaceLibrary"));
+const People = lazy(() => import("@/pages/People"));
 const Classification = lazy(() => import("@/pages/ClassificationModel"));
 const Chat = lazy(() => import("@/pages/Chat"));
-const Logs = lazy(() => import("@/pages/Logs"));
 const AccessDenied = lazy(() => import("@/pages/AccessDenied"));
 const Replay = lazy(() => import("@/pages/Replay"));
 const SetupWizard = lazy(() => import("@/pages/SetupWizard"));
@@ -92,7 +93,6 @@ function DefaultAppView() {
     );
   }
 
-  // Show setup wizard for first-time users
   if (showWizard) {
     return (
       <div className="size-full overflow-hidden">
@@ -140,17 +140,26 @@ function DefaultAppView() {
               <Route path="/review" element={<Events />} />
               <Route path="/explore" element={<Explore />} />
               <Route path="/export" element={<Exports />} />
-              <Route path="/settings" element={<Settings />} />
+              <Route path="/people" element={<People />} />
             </Route>
             <Route element={<ProtectedRoute requiredRoles={["admin"]} />}>
-              <Route path="/system" element={<System />} />
-              <Route path="/config" element={<ConfigEditor />} />
-              <Route path="/logs" element={<Logs />} />
               <Route path="/faces" element={<FaceLibrary />} />
               <Route path="/classification" element={<Classification />} />
               <Route path="/chat" element={<Chat />} />
               <Route path="/playground" element={<UIPlayground />} />{" "}
               <Route path="/replay" element={<Replay />} />{" "}
+            </Route>
+            <Route element={<Manage />}>
+              <Route
+                element={<ProtectedRoute requiredRoles={mainRouteRoles} />}
+              >
+                <Route path="/settings" element={<Settings />} />
+              </Route>
+              <Route element={<ProtectedRoute requiredRoles={["admin"]} />}>
+                <Route path="/system" element={<System />} />
+                <Route path="/config" element={<ConfigEditor />} />
+                <Route path="/logs" element={<System />} />
+              </Route>
             </Route>
             <Route path="/unauthorized" element={<AccessDenied />} />
             <Route path="*" element={<Redirect to="/" />} />

@@ -10,10 +10,10 @@ import ActivityIndicator from "../indicators/activity-indicator";
 import KeyframeAnalysisSection from "./KeyframeAnalysisSection";
 import { Ffprobe, KeyframeAnalysis } from "@/types/stats";
 import { Button } from "../ui/button";
-import copy from "copy-to-clipboard";
+import { copy } from "@/utils/browserUtil";
 import { CameraConfig } from "@/types/frigateConfig";
 import { useEffect, useState } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Toaster } from "../ui/sonner";
 import { Trans, useTranslation } from "react-i18next";
@@ -34,8 +34,8 @@ export default function CameraInfoDialog({
   const [keyframeInfo, setKeyframeInfo] = useState<KeyframeAnalysis>();
 
   useEffect(() => {
-    axios
-      .get("ffprobe", {
+    apiClient
+      .get<Ffprobe[]>("ffprobe", {
         params: {
           paths: `camera:${camera.name}`,
         },
@@ -64,17 +64,20 @@ export default function CameraInfoDialog({
           },
         );
       });
-    // we know that these deps are correct
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const onCopyFfprobe = async () => {
-    copy(
+    const copied = await copy(
       JSON.stringify({
         ffprobe: ffprobeInfo,
         keyframe_analysis: keyframeInfo,
       }),
     );
+    if (!copied) {
+      toast.error(t("error.copyFailed", { ns: "common" }));
+      return;
+    }
     toast.success(t("cameras.toast.success.copyToClipboard"));
   };
 

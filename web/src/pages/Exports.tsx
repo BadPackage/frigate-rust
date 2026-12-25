@@ -43,7 +43,7 @@ import {
   ExportJob,
 } from "@/types/export";
 import OptionAndInputDialog from "@/components/overlay/dialog/OptionAndInputDialog";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { FrigateConfig } from "@/types/frigateConfig";
 
 import {
@@ -54,7 +54,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isMobile, isMobileOnly } from "react-device-detect";
+import { isMobile, isMobileOnly } from "@/utils/device";
 import { useTranslation } from "react-i18next";
 
 import { IoMdArrowRoundBack } from "react-icons/io";
@@ -83,12 +83,8 @@ function Exports() {
     document.title = t("documentTitle");
   }, [t]);
 
-  // Filters
-
   const [exportFilter, setExportFilter, exportSearchParams] =
     useApiFilterArgs<ExportFilter>(EXPORT_FILTER_ARRAY_KEYS);
-
-  // Data
 
   const { data: cases, mutate: updateCases } = useSWR<ExportCase[]>("cases");
 
@@ -271,7 +267,7 @@ function Exports() {
       await updateExports(removeDeleted, { revalidate: false });
 
       try {
-        await axios.post("exports/delete", { ids });
+        await apiClient.post("exports/delete", { ids });
         await updateExports();
         await updateCases();
       } catch (err) {
@@ -284,11 +280,7 @@ function Exports() {
     [updateExports, updateCases],
   );
 
-  // Search
-
   const [search, setSearch] = useState("");
-
-  // Viewing
 
   const [selected, setSelected] = useState<Export>();
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(
@@ -329,12 +321,9 @@ function Exports() {
     return true;
   });
 
-  // Bulk selection
-
   const [selectedExports, setSelectedExports] = useState<Export[]>([]);
   const selectionMode = selectedExports.length > 0;
 
-  // Clear selection when switching views
   useEffect(() => {
     setSelectedExports([]);
   }, [selectedCaseId]);
@@ -377,8 +366,6 @@ function Exports() {
     }
   }, [selectedCaseId, exportsByCase, exports, search, selectedExports]);
 
-  // Modifying
-
   const [deleteClip, setDeleteClip] = useState<DeleteClipType | undefined>();
   const [exportToAssign, setExportToAssign] = useState<Export | undefined>();
   const [caseDialog, setCaseDialog] = useState<
@@ -411,7 +398,7 @@ function Exports() {
 
   const onHandleRename = useCallback(
     (id: string, update: string) => {
-      axios
+      apiClient
         .patch(`export/${id}/rename`, {
           name: update,
         })
@@ -433,8 +420,6 @@ function Exports() {
     },
     [mutate, setDeleteClip, t],
   );
-
-  // Keyboard Listener
 
   const contentRef = useRef<HTMLDivElement | null>(null);
   useKeyboardListener(
@@ -498,9 +483,12 @@ function Exports() {
     ) => {
       try {
         if (exportCaseId) {
-          await axios.patch(`cases/${exportCaseId}`, payload);
+          await apiClient.patch(`cases/${exportCaseId}`, payload);
         } else {
-          const response = await axios.post("cases", payload);
+          const response = await apiClient.post<{ id: string }>(
+            "cases",
+            payload,
+          );
           setSelectedCaseId(response.data.id);
         }
 
@@ -544,7 +532,7 @@ function Exports() {
     }
 
     try {
-      await axios.delete(`cases/${caseToDelete.id}`, {
+      await apiClient.delete(`cases/${caseToDelete.id}`, {
         params: deleteExportsWithCase ? { delete_exports: true } : undefined,
       });
       if (selectedCaseId === caseToDelete.id) {
@@ -570,7 +558,7 @@ function Exports() {
   const handleRemoveExportFromCase = useCallback(
     async (exportedRecording: Export) => {
       try {
-        await axios.post("exports/reassign", {
+        await apiClient.post("exports/reassign", {
           ids: [exportedRecording.id],
           export_case_id: null,
         });
@@ -975,8 +963,6 @@ function AllExportsView({
 }: AllExportsViewProps) {
   const { t } = useTranslation(["views/exports"]);
 
-  // Filter
-
   const filteredCases = useMemo(() => {
     if (!search || !cases) {
       return cases || [];
@@ -1364,7 +1350,6 @@ function CaseAddExportDialog({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isAdding, setIsAdding] = useState(false);
 
-  // Reset dialog state whenever the target case changes or the dialog reopens.
   useEffect(() => {
     setSearch("");
     setSelectedIds([]);
@@ -1400,7 +1385,7 @@ function CaseAddExportDialog({
 
     setIsAdding(true);
     try {
-      await axios.post("exports/reassign", {
+      await apiClient.post("exports/reassign", {
         ids: selectedIds,
         export_case_id: exportCase.id,
       });
@@ -1529,7 +1514,7 @@ function CaseAssignmentDialog({
       if (!exportToAssign) return;
 
       try {
-        await axios.post("exports/reassign", {
+        await apiClient.post("exports/reassign", {
           ids: [exportToAssign.id],
           export_case_id: caseId,
         });
@@ -1557,7 +1542,7 @@ function CaseAssignmentDialog({
       if (!exportToAssign) return;
 
       try {
-        const createResp = await axios.post("cases", {
+        const createResp = await apiClient.post<{ id: string }>("cases", {
           name,
           description,
         });
@@ -1565,7 +1550,7 @@ function CaseAssignmentDialog({
         const newCaseId: string | undefined = createResp.data?.id;
 
         if (newCaseId) {
-          await axios.post("exports/reassign", {
+          await apiClient.post("exports/reassign", {
             ids: [exportToAssign.id],
             export_case_id: newCaseId,
           });

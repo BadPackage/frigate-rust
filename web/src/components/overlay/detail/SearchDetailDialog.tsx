@@ -1,4 +1,4 @@
-import { isDesktop, isIOS, isMobile, isSafari } from "react-device-detect";
+import { isDesktop, isIOS, isMobile, isSafari } from "@/utils/device";
 import { SearchResult } from "@/types/search";
 import useSWR from "swr";
 import { FrigateConfig } from "@/types/frigateConfig";
@@ -14,10 +14,9 @@ import {
   useRef,
   useState,
 } from "react";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import { Textarea } from "../../ui/textarea";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import useOptimisticState from "@/hooks/use-optimistic-state";
 import {
@@ -134,7 +133,7 @@ function TabsWithActions({
 
   return (
     <div className="flex items-center justify-between gap-1">
-      <ScrollArea className="flex-1 whitespace-nowrap">
+      <div className="no-scrollbar min-w-0 flex-1 overflow-x-auto whitespace-nowrap">
         <div className="mb-2 flex flex-row">
           <ToggleGroup
             className="*:rounded-md *:px-3 *:py-4"
@@ -165,9 +164,8 @@ function TabsWithActions({
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
-          <ScrollBar orientation="horizontal" className="h-0" />
         </div>
-      </ScrollArea>
+      </div>
       <DetailActionsMenu
         search={search}
         config={config}
@@ -342,7 +340,6 @@ function DialogContentComponent({
     );
   }
 
-  // Snapshot page content
   const snapshotElement = search.has_snapshot ? (
     <ObjectSnapshotTab
       className={isDesktop ? undefined : "mb-4"}
@@ -404,7 +401,6 @@ function DialogContentComponent({
     );
   }
 
-  // mobile
   return (
     <>
       {snapshotElement}
@@ -446,15 +442,11 @@ export default function SearchDetailDialog({
   });
   const apiHost = useApiHost();
 
-  // tabs
-
   const [pageToggle, setPageToggle] = useOptimisticState(
     page,
     setSearchPage,
     100,
   );
-
-  // dialog and mobile page
 
   const [isOpen, setIsOpen] = useState(search != undefined);
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
@@ -528,8 +520,6 @@ export default function SearchDetailDialog({
   if (!search) {
     return;
   }
-
-  // content
 
   const Overlay = isDesktop ? Dialog : MobilePage;
   const Content = isDesktop ? DialogContent : MobilePageContent;
@@ -705,8 +695,6 @@ function ObjectDetailsTab({
       : null,
   );
 
-  // mutation / revalidation
-
   const mutate = useGlobalMutation();
 
   // Helper to map over SWR cached search results while preserving
@@ -725,11 +713,7 @@ function ObjectDetailsTab({
     [],
   );
 
-  // users
-
   const isAdmin = useIsAdmin();
-
-  // data
 
   const [desc, setDesc] = useState(search?.data.description);
   const [isSubLabelDialogOpen, setIsSubLabelDialogOpen] = useState(false);
@@ -848,7 +832,6 @@ function ObjectDetailsTab({
     }
   }, [search]);
 
-  // Extract current attribute selections grouped by model
   const selectedAttributesByModel = useMemo(() => {
     if (!search || !modelAttributes) {
       return {};
@@ -857,12 +840,10 @@ function ObjectDetailsTab({
     const dataAny = search.data as Record<string, unknown>;
     const selections: Record<string, string | null> = {};
 
-    // Initialize all models with null
     Object.keys(modelAttributes).forEach((modelName) => {
       selections[modelName] = null;
     });
 
-    // Find which attribute is selected for each model
     Object.keys(modelAttributes).forEach((modelName) => {
       const value = dataAny[modelName];
       if (
@@ -876,7 +857,6 @@ function ObjectDetailsTab({
     return selections;
   }, [search, modelAttributes]);
 
-  // Get flat list of selected attributes for display
   const eventAttributes = useMemo(() => {
     return Object.values(selectedAttributesByModel)
       .filter((attr): attr is string => attr !== null)
@@ -897,7 +877,7 @@ function ObjectDetailsTab({
       return;
     }
 
-    axios
+    apiClient
       .post(`events/${search.id}/description`, { description: desc })
       .then((resp) => {
         if (resp.status == 200) {
@@ -944,7 +924,7 @@ function ObjectDetailsTab({
         return;
       }
 
-      axios
+      apiClient
         .put(`events/${search.id}/description/regenerate?source=${source}`)
         .then((resp) => {
           if (resp.status == 200) {
@@ -992,7 +972,7 @@ function ObjectDetailsTab({
       const subLabelScore =
         text === "" ? undefined : search.data?.sub_label_score || 1.0;
 
-      axios
+      apiClient
         .post(`${apiHost}api/events/${search.id}/sub_label`, {
           camera: search.camera,
           subLabel: text,
@@ -1055,8 +1035,6 @@ function ObjectDetailsTab({
     [search, apiHost, mutate, setSearch, t, mapSearchResults, isEventsKey],
   );
 
-  // recognized plate
-
   const handleLPRSave = useCallback(
     (text: string) => {
       if (!search) return;
@@ -1064,7 +1042,7 @@ function ObjectDetailsTab({
       // set score to 1.0 if we're manually entering a new plate
       const plateScore = text === "" ? undefined : 1.0;
 
-      axios
+      apiClient
         .post(`${apiHost}api/events/${search.id}/recognized_license_plate`, {
           recognizedLicensePlate: text,
           recognizedLicensePlateScore: plateScore,
@@ -1130,10 +1108,13 @@ function ObjectDetailsTab({
     (selectedAttributes: string[]) => {
       if (!search) return;
 
-      axios
-        .post(`${apiHost}api/events/${search.id}/attributes`, {
-          attributes: selectedAttributes,
-        })
+      apiClient
+        .post<{ applied?: unknown[] }>(
+          `${apiHost}api/events/${search.id}/attributes`,
+          {
+            attributes: selectedAttributes,
+          },
+        )
         .then((response) => {
           const applied = Array.isArray(response.data?.applied)
             ? (response.data.applied as {
@@ -1194,10 +1175,8 @@ function ObjectDetailsTab({
     [search, apiHost, mutate, t, mapSearchResults, isEventsKey, setSearch],
   );
 
-  // speech transcription
-
   const onTranscribe = useCallback(() => {
-    axios
+    apiClient
       .put(`/audio/transcribe`, { event_id: search.id })
       .then((resp) => {
         if (resp.status == 202) {
@@ -1221,8 +1200,6 @@ function ObjectDetailsTab({
         );
       });
   }, [search, t]);
-
-  // audio transcription processing state
 
   const { payload: audioTranscriptionProcessState } =
     useAudioTranscriptionProcessState();

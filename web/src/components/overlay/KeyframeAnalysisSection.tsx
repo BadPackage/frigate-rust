@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { FaCircleCheck, FaTriangleExclamation } from "react-icons/fa6";
 import { LuX } from "react-icons/lu";
 import ActivityIndicator from "../indicators/activity-indicator";
@@ -26,8 +26,10 @@ export default function KeyframeAnalysisSection({
   // fire the probe once on mount
   useEffect(() => {
     let active = true;
-    axios
-      .get("keyframe_analysis", { params: { camera: cameraName } })
+    apiClient
+      .get<KeyframeAnalysis>("keyframe_analysis", {
+        params: { camera: cameraName },
+      })
       .then((res) => {
         if (active) {
           setAnalysis(res.data);
@@ -46,7 +48,6 @@ export default function KeyframeAnalysisSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameraName]);
 
-  // countdown while waiting for the probe to return
   useEffect(() => {
     if (analysis || failed) {
       return;

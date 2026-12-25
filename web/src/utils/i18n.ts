@@ -1,6 +1,6 @@
 import i18n, { t } from "i18next";
 import { initReactI18next } from "react-i18next";
-import HttpBackend from "i18next-http-backend";
+import type { BackendModule } from "i18next";
 import { EventType } from "@/types/search";
 import { baseUrl } from "@/api/baseUrl";
 
@@ -27,15 +27,40 @@ export const getTranslatedLabel = (
   return t(key, { ns });
 };
 
+const localeBackend: BackendModule = {
+  type: "backend",
+  callbackApi: true,
+  init: () => undefined,
+  async read(language, namespace, done) {
+    if (
+      !/^[\w-]+$/.test(language) ||
+      !/^[\w-]+(?:\/[\w-]+)*$/.test(namespace)
+    ) {
+      return done(new Error("Invalid locale path"), false);
+    }
+    const version = import.meta.env.VITE_GIT_COMMIT_HASH || "unknown";
+    try {
+      const response = await fetch(
+        `${baseUrl}locales/${language}/${namespace}.json?v=${version}`,
+      );
+      if (!response.ok) {
+        return done(new Error(response.statusText), response.status >= 500);
+      }
+      done(null, await response.json());
+    } catch (error) {
+      done(
+        error instanceof Error ? error : String(error),
+        error instanceof TypeError,
+      );
+    }
+  },
+};
+
 i18n
   .use(initReactI18next)
-  .use(HttpBackend)
+  .use(localeBackend)
   .init({
-    fallbackLng: "en", // use en if detected lng is not available
-
-    backend: {
-      loadPath: `${baseUrl}locales/{{lng}}/{{ns}}.json?v=${import.meta.env.VITE_GIT_COMMIT_HASH || "unknown"}`,
-    },
+    fallbackLng: "en",
 
     ns: [
       "common",
@@ -57,6 +82,7 @@ i18n
       "views/faceLibrary",
       "views/live",
       "views/motionSearch",
+      "views/people",
       "views/recording",
       "views/replay",
       "views/search",
@@ -94,10 +120,8 @@ i18n
       const parts = key.split(".");
 
       if (parts[0] === "time" && parts[1]?.includes("formattedTimestamp")) {
-        // Extract the format type from the last part (12hour, 24hour)
         const formatType = parts[parts.length - 1];
 
-        // Return actual date-fns format strings as fallbacks
         const formatDefaults: Record<string, string> = {
           "12hour": "h:mm aaa",
           "24hour": "HH:mm",
@@ -108,7 +132,6 @@ i18n
         }
       }
 
-      // Handle special cases for objects and audio
       if (parts[0] === "object" || parts[0] === "audio") {
         return (
           parts[1]
@@ -121,7 +144,6 @@ i18n
         );
       }
 
-      // For nested keys, try to make them more readable
       if (parts.length > 1) {
         const lastPart = parts[parts.length - 1];
         return lastPart
@@ -133,7 +155,6 @@ i18n
           .join(" ");
       }
 
-      // For single keys, just smart-capitalize and format
       return key
         .split("_")
         .map(

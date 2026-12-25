@@ -26,7 +26,7 @@ import { Link } from "react-router-dom";
 
 import DebugDrawingLayer from "@/components/overlay/DebugDrawingLayer";
 import { Separator } from "@/components/ui/separator";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { Trans, useTranslation } from "react-i18next";
 import { useDocDomain } from "@/hooks/use-doc-domain";
 import { getTranslatedLabel } from "@/utils/i18n";
@@ -484,7 +484,6 @@ type AudioListProps = {
 function AudioList({ cameraConfig, audioDetections }: AudioListProps) {
   const { t } = useTranslation(["views/settings"]);
 
-  // Get audio levels directly from ws hooks
   const {
     value: { payload: audioRms },
   } = useWs(`${cameraConfig.name}/audio/rms`, "");

@@ -7,7 +7,7 @@ import { useFormattedTimestamp, use24HourTime } from "@/hooks/use-date-utils";
 import { getUTCOffset } from "@/utils/dateUtil";
 import { TimezoneAwareCalendar } from "./ReviewActivityCalendar";
 import { FaArrowRight, FaCalendarAlt } from "react-icons/fa";
-import { isDesktop, isIOS } from "react-device-detect";
+import { isDesktop, isIOS } from "@/utils/device";
 import useSWR from "swr";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { useTranslation } from "react-i18next";
@@ -30,7 +30,6 @@ export function CustomTimeSelector({
   const { t } = useTranslation(["common"]);
   const { data: config } = useSWR<FrigateConfig>("config");
 
-  // times
   const timezoneOffset = useMemo(
     () =>
       config?.ui.timezone
@@ -95,7 +94,6 @@ export function CustomTimeSelector({
     return `${date.getHours().toString().padStart(2, "0")}:${date.getMinutes().toString().padStart(2, "0")}:${date.getSeconds().toString().padStart(2, "0")}`;
   }, [endTime]);
 
-  // calendars
   const [startOpen, setStartOpen] = useState(false);
   const [endOpen, setEndOpen] = useState(false);
 

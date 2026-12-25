@@ -12,7 +12,7 @@ import { Preview } from "@/types/preview";
 import { PreviewPlayback } from "@/types/playback";
 import { isCurrentOrPreviousHour } from "@/utils/dateUtil";
 import { baseUrl } from "@/api/baseUrl";
-import { isAndroid, isChrome, isMobile } from "react-device-detect";
+import { isAndroid, isChrome, isMobile } from "@/utils/device";
 import { TimeRange } from "@/types/timeline";
 import { Skeleton } from "../ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -21,6 +21,7 @@ import {
   usePreviewForTimeRange,
 } from "@/hooks/use-camera-previews";
 import { useTranslation } from "react-i18next";
+import { LuVideoOff } from "react-icons/lu";
 import { useCameraFriendlyName } from "@/hooks/use-camera-friendly-name";
 import { PreviewController } from "./PreviewController";
 
@@ -49,7 +50,6 @@ export default function PreviewPlayer({
   onControllerReady,
   onClick,
 }: PreviewPlayerProps) {
-  const { t } = useTranslation(["components/player"]);
   const [currentHourFrame, setCurrentHourFrame] = useState<string>();
   const currentPreview = usePreviewForTimeRange(
     cameraPreviews,
@@ -91,16 +91,7 @@ export default function PreviewPlayer({
     );
   }
 
-  return (
-    <div
-      className={cn(
-        "flex size-full items-center justify-center rounded-lg bg-background_alt text-primary md:rounded-2xl",
-        className,
-      )}
-    >
-      {t("noPreviewFound")}
-    </div>
-  );
+  return <NoPreview className={cn("relative", className)} />;
 }
 
 type PreviewVideoPlayerProps = {
@@ -133,11 +124,9 @@ function PreviewVideoPlayer({
   onClick,
   setCurrentHourFrame,
 }: PreviewVideoPlayerProps) {
-  const { t } = useTranslation(["components/player"]);
   const { data: config } = useSWR<FrigateConfig>("config");
 
   const cameraName = useCameraFriendlyName(camera);
-  // controlling playback
 
   const previewRef = useRef<HTMLVideoElement | null>(null);
   const controller = useMemo(() => {
@@ -169,8 +158,6 @@ function PreviewVideoPlayer({
 
     controller.scrubbing = isScrubbing;
   }, [controller, isScrubbing]);
-
-  // initial state
 
   const [firstLoad, setFirstLoad] = useState(true);
 
@@ -328,9 +315,7 @@ function PreviewVideoPlayer({
         </video>
       )}
       {cameraPreviews && !currentPreview && (
-        <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-background_alt text-primary md:rounded-2xl dark:bg-black">
-          {t("noPreviewFoundFor", { cameraName: cameraName })}
-        </div>
+        <NoPreview cameraName={cameraName} />
       )}
       {firstLoad && (
         <Skeleton className="absolute aspect-video size-full rounded-lg md:rounded-2xl" />
@@ -340,11 +325,9 @@ function PreviewVideoPlayer({
 }
 
 class PreviewVideoController extends PreviewController {
-  // main state
   private previewRef: MutableRefObject<HTMLVideoElement | null>;
   private timeRange: TimeRange | undefined = undefined;
 
-  // preview
   private preview: Preview | undefined = undefined;
   private timeToSeek: number | undefined = undefined;
   public scrubbing = false;
@@ -451,10 +434,7 @@ function PreviewFramesPlayer({
   onControllerReady,
   onClick,
 }: PreviewFramesPlayerProps) {
-  const { t } = useTranslation(["components/player"]);
-
   const cameraName = useCameraFriendlyName(camera);
-  // frames data
 
   const { data: previewFrames } = useSWR<string[]>(
     `preview/${camera}/start/${Math.floor(timeRange.after)}/end/${Math.ceil(
@@ -473,8 +453,6 @@ function PreviewFramesPlayer({
     );
   }, [previewFrames]);
 
-  // controlling frames
-
   const imgRef = useRef<HTMLImageElement | null>(null);
   const controller = useMemo(() => {
     if (!frameTimes || !imgRef.current) {
@@ -489,8 +467,6 @@ function PreviewFramesPlayer({
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imgRef, frameTimes, imgRef.current]);
-
-  // initial state
 
   const [firstLoad, setFirstLoad] = useState(true);
 
@@ -551,12 +527,9 @@ function PreviewFramesPlayer({
         className={`size-full rounded-lg bg-black object-contain md:rounded-2xl`}
         loading="lazy"
         onLoad={onImageLoaded}
+        onError={() => controller?.finishedSeeking()}
       />
-      {previewFrames?.length === 0 && (
-        <div className="-y-translate-1/2 align-center absolute inset-x-0 top-1/2 rounded-lg bg-background_alt text-center text-primary md:rounded-2xl dark:bg-black">
-          {t("noPreviewFoundFor", { cameraName: cameraName })}
-        </div>
-      )}
+      {previewFrames?.length === 0 && <NoPreview cameraName={cameraName} />}
       {firstLoad && (
         <Skeleton className="absolute aspect-video size-full rounded-lg md:rounded-2xl" />
       )}
@@ -633,4 +606,32 @@ class PreviewFramesController extends PreviewController {
   override setNewPreviewStartTime(time: number) {
     this.timeToSeek = time;
   }
+}
+
+function NoPreview({
+  cameraName,
+  className,
+}: {
+  cameraName?: string;
+  className?: string;
+}) {
+  const { t } = useTranslation(["components/player"]);
+  return (
+    <div
+      className={cn(
+        "@container absolute inset-0 flex size-full flex-col items-center justify-center gap-1.5 rounded-lg bg-neutral-900 p-2 text-center text-neutral-400 md:rounded-2xl",
+        className,
+      )}
+    >
+      <LuVideoOff className="size-5 @xs:size-7" aria-hidden />
+      <span className="text-xs font-medium text-neutral-200 @xs:text-sm">
+        {t("noPreviewFound")}
+      </span>
+      {cameraName && (
+        <span className="hidden max-w-full truncate text-xs smart-capitalize @xs:block">
+          {cameraName}
+        </span>
+      )}
+    </div>
+  );
 }

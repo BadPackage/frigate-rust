@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import ActivityIndicator from "../indicators/activity-indicator";
 import { useResizeObserver } from "@/hooks/resize-observer";
-import { isDesktop } from "react-device-detect";
+import { isDesktop } from "@/utils/device";
 import { cn } from "@/lib/utils";
 import { useEnabledState } from "@/api/ws";
 

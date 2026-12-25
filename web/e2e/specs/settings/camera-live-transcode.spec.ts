@@ -6,6 +6,7 @@
  * appear in the list as soon as the switch flips.
  */
 
+import { systemTab } from "../../helpers/system-tabs";
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +22,7 @@ const CONFIG_SCHEMA = JSON.parse(
   ),
 );
 
-const GO2RTC_STREAMS = {
+const RESTREAMS = {
   front_door_main: ["rtsp://user:pass@192.168.0.20:554/main"],
   front_door_sub: ["rtsp://user:pass@192.168.0.20:554/sub"],
 };
@@ -37,20 +38,20 @@ const TRANSCODE = {
 const SETTINGS_URL = "/settings?page=cameraLivePlayback&camera=front_door";
 
 type RouteOptions = {
-  go2rtcStreams?: Record<string, string[]>;
+  restreams?: Record<string, string[]>;
   streams?: Record<string, string>;
   bitrates?: Record<string, number>;
 };
 
 async function installRoutes(page: Page, options: RouteOptions = {}) {
-  const go2rtcStreams = options.go2rtcStreams ?? GO2RTC_STREAMS;
+  const restreams = options.restreams ?? RESTREAMS;
   const streams = options.streams ?? {
     Sub: "front_door_sub",
     Main: "front_door_main",
   };
   const live = { streams, transcode: TRANSCODE };
   const config = configFactory({
-    go2rtc: { streams: go2rtcStreams },
+    restream: { streams: restreams },
     cameras: { front_door: { live } },
   });
   // configFactory's deepMerge adds override keys onto the base fixture's
@@ -72,16 +73,16 @@ async function installRoutes(page: Page, options: RouteOptions = {}) {
   await page.route("**/api/config/raw_paths", (route) =>
     route.fulfill({
       json: {
-        go2rtc: { streams: go2rtcStreams },
+        restream: { streams: restreams },
         cameras: { front_door: { live } },
       },
     }),
   );
   await page.route("**/api/config/set", async (route) => {
     lastSaved = route.request().postDataJSON();
-    await route.fulfill({ json: { success: true, go2rtc_synced: true } });
+    await route.fulfill({ json: { success: true, restream_synced: true } });
   });
-  await page.route("**/api/go2rtc/streams/*/bitrate", (route) => {
+  await page.route("**/api/restream/streams/*/bitrate", (route) => {
     const name = decodeURIComponent(
       new URL(route.request().url()).pathname.split("/").slice(-2)[0],
     );
@@ -121,6 +122,22 @@ async function dragRow(page: Page, from: number, to: number) {
 
 test.describe("live stream order and transcoded streams @medium", () => {
   test.skip(({ frigateApp }) => frigateApp.isMobile, "desktop drag");
+
+  test("arrow keys reorder streams and keep the moved handle focused", async ({
+    frigateApp,
+  }) => {
+    const { page } = frigateApp;
+    await installRoutes(page);
+    await frigateApp.goto(SETTINGS_URL);
+    await expect.poll(() => streamNames(page)).toEqual(["Sub", "Main"]);
+    const handles = page.getByRole("button", { name: "Drag to reorder" });
+    await handles.first().press("ArrowDown");
+    await expect.poll(() => streamNames(page)).toEqual(["Main", "Sub"]);
+    await expect(handles.last()).toBeFocused();
+    await handles.last().press("ArrowUp");
+    await expect.poll(() => streamNames(page)).toEqual(["Sub", "Main"]);
+    await expect(handles.first()).toBeFocused();
+  });
 
   test("dragging a stream saves the new order", async ({ frigateApp }) => {
     const capture = await installRoutes(frigateApp.page);
@@ -165,7 +182,19 @@ test.describe("live stream order and transcoded streams @medium", () => {
       .poll(() => streamNames(frigateApp.page))
       .toEqual(["Main", "Sub"]);
 
-    await frigateApp.page.getByText("Snapshots", { exact: true }).click();
+    if (frigateApp.isMobile) {
+      await frigateApp.page
+        .getByRole("link", { name: "Search settings" })
+        .click();
+    } else {
+      // drafts outlive a visit to the system pages
+      await systemTab(frigateApp, "storage").click();
+      await expect(frigateApp.page).toHaveURL(/\/system#storage/);
+    }
+    await frigateApp.page.getByRole("searchbox").fill("Snapshots");
+    await frigateApp.page
+      .getByRole("link", { name: "Snapshots Camera" })
+      .click();
     await frigateApp.page.getByRole("button", { name: "Save All" }).click();
 
     await expect.poll(() => capture.saved()).not.toBeNull();
@@ -266,9 +295,9 @@ test.describe("live stream order and transcoded streams @medium", () => {
     await expect(frigateApp.page.getByText("Couldn't measure")).toBeVisible();
   });
 
-  test("transcoding needs a go2rtc stream", async ({ frigateApp }) => {
+  test("transcoding needs a restream", async ({ frigateApp }) => {
     await installRoutes(frigateApp.page, {
-      go2rtcStreams: {},
+      restreams: {},
       streams: { front_door: "front_door" },
     });
     await frigateApp.goto(SETTINGS_URL);
@@ -279,7 +308,7 @@ test.describe("live stream order and transcoded streams @medium", () => {
       }),
     ).toBeDisabled();
     await expect(
-      frigateApp.page.getByText(/need a go2rtc stream to read from/),
+      frigateApp.page.getByText(/need a restream to read from/),
     ).toBeVisible();
   });
 });

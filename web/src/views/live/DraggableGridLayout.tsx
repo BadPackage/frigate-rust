@@ -35,10 +35,10 @@ import {
 } from "@/types/live";
 import { ASPECT_WIDE_LAYOUT } from "@/types/record";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isEqual } from "lodash";
+import { isEqual } from "@/utils/isEqual";
 import useSWR from "swr";
 import { useIsAdmin } from "@/hooks/use-is-admin";
-import { isDesktop, isMobile, isMobileOnly } from "react-device-detect";
+import { isDesktop, isMobile, isMobileOnly } from "@/utils/device";
 import BirdseyeLivePlayer from "@/components/player/BirdseyeLivePlayer";
 import LivePlayer from "@/components/player/LivePlayer";
 import { IoClose } from "react-icons/io5";
@@ -200,8 +200,6 @@ export default function DraggableGridLayout({
     return map;
   }, [cameras]);
 
-  // preferred live modes per camera
-
   const [globalAutoLive] = useUserPersistence("autoLiveView", true);
   const [displayCameraNames] = useUserPersistence("displayCameraNames", false);
 
@@ -213,8 +211,6 @@ export default function DraggableGridLayout({
       return allGroupsStreamingSettings[cameraGroup];
     }
   }, [allGroupsStreamingSettings, cameraGroup]);
-
-  // grid layout
 
   const [gridLayout, setGridLayout, isGridLayoutLoaded] =
     useUserPersistence<PersistedLayout>(`${cameraGroup}-draggable-layout`);
@@ -258,8 +254,6 @@ export default function DraggableGridLayout({
     );
   }, [config]);
 
-  // editing
-
   const [editGroup, setEditGroup] = useState(false);
   const [showCircles, setShowCircles] = useState(true);
 
@@ -272,8 +266,6 @@ export default function DraggableGridLayout({
     setCurrentGridLayout(undefined);
     setCurrentNaturalAspect(undefined);
   }, [cameraGroup, setIsEditMode]);
-
-  // camera state
 
   const [currentCameras, setCurrentCameras] = useState<CameraConfig[]>();
   const [currentIncludeBirdseye, setCurrentIncludeBirdseye] =
@@ -567,8 +559,6 @@ export default function DraggableGridLayout({
     const columnWidth = width / GRID_COLS;
     return columnWidth / VERTICAL_RESOLUTION;
   }, [availableWidth]);
-
-  // audio and stats states
 
   const [audioStates, setAudioStates] = useState<AudioState>({});
   const [volumeStates, setVolumeStates] = useState<VolumeState>({});

@@ -29,7 +29,7 @@ import { ObjectMaskFormValuesType, Polygon } from "@/types/canvas";
 import PolygonEditControls from "./PolygonEditControls";
 import { FaCheckCircle } from "react-icons/fa";
 import { flattenPoints, interpolatePoints } from "@/utils/canvasUtil";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { toast } from "sonner";
 import ActivityIndicator from "../indicators/activity-indicator";
 import { useTranslation } from "react-i18next";
@@ -125,7 +125,6 @@ export default function ObjectMaskEditPane({
           if (polygon?.name && value === polygon.name) {
             return true;
           }
-          // Check if mask ID already exists in global masks or filter masks
           const globalMaskIds = Object.keys(cameraConfig?.objects.mask || {});
           const filterMaskIds = Object.values(
             cameraConfig?.objects.filters || {},
@@ -185,7 +184,6 @@ export default function ObjectMaskEditPane({
       const renamingMask = editingMask && maskId !== polygon.name;
       const globalMask = form_objects === "all_labels";
 
-      // Build the mask configuration
       const maskConfig = {
         friendly_name: friendly_name,
         enabled: enabled,
@@ -195,7 +193,6 @@ export default function ObjectMaskEditPane({
       // If renaming, delete the old mask first
       if (renamingMask) {
         try {
-          // Determine if old mask was global or per-object
           const wasGlobal =
             polygon.objects.length === 0 || polygon.objects[0] === "all_labels";
 
@@ -210,7 +207,7 @@ export default function ObjectMaskEditPane({
               : `cameras.${polygon.camera}.objects.filters.${polygon.objects[0]}.mask.${polygon.name}`;
           }
 
-          await axios.put(`config/set?${oldPath}`, {
+          await apiClient.put(`config/set?${oldPath}`, {
             requires_restart: 0,
           });
         } catch {
@@ -222,7 +219,6 @@ export default function ObjectMaskEditPane({
         }
       }
 
-      // Build config path based on profile mode
       const objectsSection = globalMask
         ? { objects: { mask: { [maskId]: maskConfig } } }
         : {
@@ -249,7 +245,7 @@ export default function ObjectMaskEditPane({
         update_topic: updateTopic,
       };
 
-      axios
+      apiClient
         .put("config/set", configBody)
         .then((res) => {
           if (res.status === 200) {

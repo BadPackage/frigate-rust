@@ -1,8 +1,9 @@
+import { getPath } from "@/utils/configData";
 import type { FieldPathList, FieldProps, RJSFSchema } from "@rjsf/utils";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import axios from "axios";
-import { Reorder, useDragControls } from "framer-motion";
+import apiClient from "@/api/client";
+import { ReorderList, ReorderHandle } from "@/components/ui/reorder";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,8 +33,7 @@ import {
 import { MapKeyInput } from "../components";
 import type { ConfigFormContext } from "@/types/configForm";
 import type { LiveTranscodeConfig } from "@/types/frigateConfig";
-import get from "lodash/get";
-import isEqual from "lodash/isEqual";
+import { isEqual } from "@/utils/isEqual";
 import { isSubtreeModified } from "../utils";
 import {
   isTranscodeStreamName,
@@ -192,7 +192,6 @@ type StreamRowProps = {
   onRename: (oldKey: string, newKey: string) => void;
   onUpdateValue: (key: string, value: string) => void;
   onRemove: (key: string) => void;
-  onDragEnd: () => void;
 };
 
 function StreamRow({
@@ -208,10 +207,8 @@ function StreamRow({
   onRename,
   onUpdateValue,
   onRemove,
-  onDragEnd,
 }: StreamRowProps) {
   const { t } = useTranslation(["views/settings", "common"]);
-  const controls = useDragControls();
   const locked = disabled || readonly;
 
   const deleteLabel = t("button.delete", {
@@ -237,26 +234,19 @@ function StreamRow({
   }
 
   return (
-    <Reorder.Item
-      as="div"
-      value={entryKey}
-      dragListener={false}
-      dragControls={controls}
-      onDragEnd={onDragEnd}
-      className="grid grid-cols-12 items-end gap-2 rounded-md border bg-background p-3"
-    >
+    <div className="grid grid-cols-12 items-end gap-2 rounded-md border bg-background p-3">
       <div className="col-span-12 flex items-end gap-1 md:col-span-5">
-        <button
+        <ReorderHandle
           type="button"
           disabled={locked}
-          onPointerDown={(e) => controls.start(e)}
+          value={entryKey}
           className="mb-2 cursor-grab touch-none rounded-sm p-1 text-muted-foreground hover:text-primary active:cursor-grabbing disabled:cursor-not-allowed"
           aria-label={t("configForm.liveStreams.reorderHandle", {
             ns: "views/settings",
           })}
         >
           <LuGripVertical className="size-4" />
-        </button>
+        </ReorderHandle>
         <div className="space-y-2 flex-1">
           <Label htmlFor={`${entryId}-key`}>
             {t("configForm.liveStreams.streamNameLabel", {
@@ -323,7 +313,7 @@ function StreamRow({
           </Button>
         )}
       </div>
-    </Reorder.Item>
+    </div>
   );
 }
 
@@ -362,16 +352,16 @@ export function LiveStreamsField(props: FieldProps) {
   const transcode = formContext?.formData?.transcode as
     LiveTranscodeConfig | undefined;
 
-  const go2rtcStreamNames = useMemo<string[]>(() => {
-    const streams = formContext?.fullConfig?.go2rtc?.streams;
+  const restreamNames = useMemo<string[]>(() => {
+    const streams = formContext?.fullConfig?.restream?.streams;
     if (!streams || typeof streams !== "object") return [];
     return Object.keys(streams).sort();
-  }, [formContext?.fullConfig?.go2rtc?.streams]);
+  }, [formContext?.fullConfig?.restream?.streams]);
 
   const isGenerated = useCallback(
     (name: string) =>
-      isTranscodeStreamName(camera, name) && !go2rtcStreamNames.includes(name),
-    [camera, go2rtcStreamNames],
+      isTranscodeStreamName(camera, name) && !restreamNames.includes(name),
+    [camera, restreamNames],
   );
 
   const emptyPath = useMemo(() => [] as FieldPathList, []);
@@ -382,7 +372,7 @@ export function LiveStreamsField(props: FieldProps) {
   const isModified = useMemo(() => {
     const baselineRoot = formContext?.baselineFormData;
     const baselineValue = baselineRoot
-      ? get(baselineRoot, fieldPath)
+      ? getPath(baselineRoot, fieldPath)
       : undefined;
     return isSubtreeModified(
       data,
@@ -418,25 +408,6 @@ export function LiveStreamsField(props: FieldProps) {
 
     return id;
   };
-
-  // local order while dragging; committed to the form on drop
-  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
-  const dragOrderRef = useRef<string[] | null>(null);
-
-  const handleReorder = useCallback((next: string[]) => {
-    dragOrderRef.current = next;
-    setDragOrder(next);
-  }, []);
-
-  const handleDragEnd = useCallback(() => {
-    const next = dragOrderRef.current;
-    dragOrderRef.current = null;
-    setDragOrder(null);
-
-    if (next && !isEqual(next, keys)) {
-      commitOrder(next);
-    }
-  }, [commitOrder, keys]);
 
   const handleAddEntry = useCallback(() => {
     const next = { ...data, "": "" };
@@ -520,8 +491,8 @@ export function LiveStreamsField(props: FieldProps) {
         }
 
         try {
-          const response = await axios.get(
-            `go2rtc/streams/${encodeURIComponent(name)}/bitrate`,
+          const response = await apiClient.get<{ kbps: number }>(
+            `restream/streams/${encodeURIComponent(name)}/bitrate`,
           );
           return [name, { kbps: response.data.kbps, set: false }];
         } catch {
@@ -560,7 +531,6 @@ export function LiveStreamsField(props: FieldProps) {
   }, [camera, entries, fieldPath, onChange, transcode]);
 
   const baseId = idSchema?.$id || "live_streams";
-  const order = dragOrder ?? keys;
 
   return (
     <Card className="w-full">
@@ -573,14 +543,12 @@ export function LiveStreamsField(props: FieldProps) {
         )}
       </CardHeader>
       <CardContent className="space-y-3 p-4 pt-0">
-        <Reorder.Group
-          as="div"
-          axis="y"
-          values={order}
-          onReorder={handleReorder}
+        <ReorderList
+          values={keys}
+          onReorder={commitOrder}
           className="space-y-3"
         >
-          {order.map((key, entryIndex) => (
+          {keys.map((key, entryIndex) => (
             <StreamRow
               key={rowIdFor(key)}
               entryKey={key}
@@ -589,16 +557,15 @@ export function LiveStreamsField(props: FieldProps) {
               data={data}
               generated={isGenerated(data[key] ?? "")}
               rate={rates[data[key] ?? ""]}
-              options={go2rtcStreamNames}
+              options={restreamNames}
               disabled={disabled}
               readonly={readonly}
               onRename={handleRenameKey}
               onUpdateValue={handleUpdateValue}
               onRemove={handleRemoveEntry}
-              onDragEnd={handleDragEnd}
             />
           ))}
-        </Reorder.Group>
+        </ReorderList>
 
         <div className="flex flex-wrap gap-2">
           <Button

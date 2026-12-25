@@ -4,7 +4,7 @@ import { REVIEW_PADDING } from "@/types/review";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { baseUrl } from "@/api/baseUrl";
 import { toast } from "sonner";
-import axios from "axios";
+import apiClient from "@/api/client";
 import { FiMoreVertical } from "react-icons/fi";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -64,7 +64,7 @@ export default function SearchResultActions({
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   const handleDelete = () => {
-    axios
+    apiClient
       .delete(`events/${searchResult.id}`)
       .then((resp) => {
         if (resp.status == 200) {
@@ -92,7 +92,7 @@ export default function SearchResultActions({
     (event: SearchResult) => {
       setIsStarting(true);
 
-      axios
+      apiClient
         .post("debug_replay/start", {
           camera: event.camera,
           start_time: (event.start_time ?? 0) - REVIEW_PADDING,
