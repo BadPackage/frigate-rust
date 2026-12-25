@@ -220,7 +220,8 @@ impl Coverage {
                     total_seconds += r.duration;
                 }
             }
-            let bitrate = (total_seconds > 0.0).then(|| (total_bytes * 8.0 / total_seconds) as i64);
+            let bitrate =
+                (total_seconds > 0.0).then_some((total_bytes * 8.0 / total_seconds) as i64);
 
             summary.insert(
                 if is_main { "main" } else { "sub" }.to_string(),
