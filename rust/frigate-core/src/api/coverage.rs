@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 
-const MAX_SEGMENT_DURATION: f64 = 600.0;
+pub(super) const MAX_SEGMENT_DURATION: f64 = 600.0;
 const MIN_INTERVAL_S: f64 = 0.1;
 
 #[derive(Debug, Clone, Default)]

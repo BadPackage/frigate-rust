@@ -187,10 +187,10 @@ async fn get_review(
             for c in &cams {
                 vals.push(rusqlite::types::Value::Text(c.clone()));
             }
-            clauses.push("r.start_time >= ?".to_string());
-            vals.push(rusqlite::types::Value::Real(after));
-            clauses.push("r.start_time <= ?".to_string());
+            clauses.push("r.start_time < ?".to_string());
             vals.push(rusqlite::types::Value::Real(before));
+            clauses.push("(r.end_time IS NULL OR r.end_time > ?)".to_string());
+            vals.push(rusqlite::types::Value::Real(after));
 
             if let Some(ref sev) = q.severity {
                 clauses.push("r.severity = ?".to_string());

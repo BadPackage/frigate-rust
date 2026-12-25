@@ -493,6 +493,69 @@ cameras:
 }
 
 #[tokio::test]
+async fn time_windows_match_overlaps_and_event_cursors_exclude_the_boundary() {
+    let mut cfg = CoreConfig::default();
+    cfg.cameras
+        .insert("front".to_string(), CameraCoreConfig::default());
+    let (base, state, _tmp) = spawn_test_api(cfg).await;
+    let db = state.bookkeeping.db().unwrap();
+    db.query(|conn| {
+        conn.execute_batch(
+            "INSERT INTO event (id, label, camera, start_time, end_time, top_score, score, false_positive, zones, thumbnail, has_clip, has_snapshot, data) VALUES
+               ('ev-1', 'person', 'front', 1000.5, 1010.0, 0.9, 0.9, 0, '[]', '', 1, 1, '{}'),
+               ('ev-2', 'person', 'front', 2000.5, 2010.0, 0.9, 0.9, 0, '[]', '', 1, 1, '{}'),
+               ('ev-3', 'person', 'front', 3000.5, 3010.0, 0.9, 0.9, 0, '[]', '', 1, 1, '{}');
+             INSERT INTO reviewsegment (id, camera, start_time, end_time, severity, thumb_path, data) VALUES
+               ('ended', 'front', 1000.0, 1900.0, 'alert', '', '{}'),
+               ('ongoing', 'front', 1100.0, NULL, 'alert', '', '{}'),
+               ('overlap', 'front', 1200.0, 2050.0, 'alert', '', '{}'),
+               ('inside', 'front', 2020.0, 2030.0, 'alert', '', '{}'),
+               ('later', 'front', 2200.0, 2300.0, 'alert', '', '{}');
+             INSERT INTO recordings (id, camera, path, start_time, end_time, duration, motion, objects, segment_size, stream_type) VALUES
+               ('rec-1', 'front', '/r/1', 1985.0, 1995.0, 10.0, 0, 0, 1.0, 'main'),
+               ('rec-2', 'front', '/r/2', 1995.0, 2005.0, 10.0, 0, 0, 1.0, 'main'),
+               ('rec-3', 'front', '/r/3', 2005.0, 2015.0, 10.0, 0, 0, 1.0, 'main'),
+               ('rec-4', 'front', '/r/4', 2105.0, 2115.0, 10.0, 0, 0, 1.0, 'main');",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    tokio::task::spawn_blocking(move || {
+        let agent = http_agent();
+        let ids = |path: &str| -> Vec<String> {
+            let mut r = agent
+                .get(&format!("{base}{path}"))
+                .header("remote-user", "admin")
+                .header("remote-role", "admin")
+                .call()
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 200);
+            let rows: Value =
+                serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap();
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            ids("/review?after=2000&before=2100"),
+            ["inside", "overlap", "ongoing"]
+        );
+        assert_eq!(
+            ids("/front/recordings?after=2000&before=2100"),
+            ["rec-2", "rec-3"]
+        );
+        assert_eq!(ids("/events?limit=2"), ["ev-3", "ev-2"]);
+        assert_eq!(ids("/events?limit=2&before=2000.5"), ["ev-1"]);
+        assert_eq!(ids("/events?after=2000.5"), ["ev-3"]);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn login_rate_limiter_enforces_429() {
     let mut cfg = CoreConfig::default();
     cfg.auth.enabled = true;

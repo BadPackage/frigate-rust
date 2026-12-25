@@ -417,11 +417,11 @@ pub(super) fn query_events(
             }
         }
         if let Some(after) = q.after {
-            clauses.push("start_time >= ?".to_string());
+            clauses.push("start_time > ?".to_string());
             vals.push(rusqlite::types::Value::Real(after));
         }
         if let Some(before) = q.before {
-            clauses.push("start_time <= ?".to_string());
+            clauses.push("start_time < ?".to_string());
             vals.push(rusqlite::types::Value::Real(before));
         }
         if let Some(hc) = q.has_clip {
@@ -1005,7 +1005,7 @@ async fn search_events(
                     }
                 }
                 let st = ev.get("start_time").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if q.after.is_some_and(|a| st < a) || q.before.is_some_and(|b| st > b) {
+                if q.after.is_some_and(|a| st <= a) || q.before.is_some_and(|b| st >= b) {
                     continue;
                 }
                 if q.has_clip

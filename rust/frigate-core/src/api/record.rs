@@ -14,7 +14,7 @@ use super::app::resolve_timezone;
 use super::auth::{
     get_allowed_cameras_for_filter, require_authenticated, require_camera_access, require_role,
 };
-use super::coverage::Coverage;
+use super::coverage::{Coverage, MAX_SEGMENT_DURATION};
 use super::state::{ApiState, json_error, now_ts};
 
 pub fn router() -> Router<ApiState> {
@@ -370,11 +370,13 @@ async fn camera_recordings(
                  FROM recordings
                  WHERE camera = ?1
                    AND COALESCE(stream_type, 'main') = 'main'
-                   AND start_time >= ?2
+                   AND end_time >= ?2
                    AND start_time <= ?3
+                   AND start_time >= ?4
                  ORDER BY start_time ASC",
             )?;
-            let mapped = stmt.query_map(params![camera_name, after, before], |r| {
+            let earliest = after - MAX_SEGMENT_DURATION;
+            let mapped = stmt.query_map(params![camera_name, after, before, earliest], |r| {
                 let hm_str: Option<String> = r.get(6)?;
                 let hm_val: Value = hm_str
                     .and_then(|s| serde_json::from_str(&s).ok())
