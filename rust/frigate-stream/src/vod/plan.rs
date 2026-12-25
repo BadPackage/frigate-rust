@@ -1,10 +1,6 @@
-//! The playlist plan of a VOD mapping: where every clip sits on the
-//! timeline and where the segments are cut.
-//!
-//! The mapping comes from Frigate's API (`frigate/api/media.py`). Each clip
-//! takes exactly its declared duration on the timeline, clips follow each
-//! other without gaps, and segments are cut at the keyframes the mapping
-//! declares, so a playlist needs no file reads at all.
+//! Plan HLS segments from the VOD mapping without reading media files.
+//! Clips run back to back for their declared durations, with segment
+//! boundaries at the keyframes listed in the mapping.
 
 use serde::Deserialize;
 

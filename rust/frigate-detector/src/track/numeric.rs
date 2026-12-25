@@ -62,8 +62,7 @@ pub fn percentile_u8(histogram: &[u32; 256], count: usize, q: f64) -> f64 {
     lerp(a as f64, (b - a) as f64, b as f64, gamma)
 }
 
-/// Python's `repr` of a float, which frame times and object ids are built
-/// from on the Python side.
+/// Match Python float formatting for compatible frame times and object IDs.
 pub fn python_float(value: f64) -> String {
     if !value.is_finite() {
         return if value.is_nan() {

@@ -1,10 +1,7 @@
-//! Frigate's HTTP front door, in place of nginx: the web UI, the API and
-//! its websocket behind the auth check, media files, recording playback
-//! (VOD) and the live stream endpoints.
+//! HTTP front door for the web UI, API, WebSocket, media and live streams.
 //!
-//! Two kinds of listener: the internal one (port 5000) that Frigate's own
-//! processes and trusted local tools use, which `/auth` treats as admin,
-//! and the external one (port 8971, TLS by default) for everyone else.
+//! `/auth` grants admin access on the trusted internal listener (port 5000).
+//! External clients use port 8971 with TLS enabled by default.
 
 pub mod auth;
 pub mod body;
@@ -274,7 +271,7 @@ impl Server {
                     // it is always behind the auth check
                     ctx.ingress_path = base.clone();
                     ctx.server_port = self.settings.external_port;
-                    // /auth must see the path served, as with nginx's self proxy
+                    // Authorize the same path that will be served.
                     ctx.request_uri = match request.uri().query() {
                         Some(query) => format!("{}?{query}", path::encode(rest)),
                         None => path::encode(rest),
@@ -793,7 +790,7 @@ async fn bind(address: &str) -> Result<Vec<TcpListener>, String> {
         let setup = || -> std::io::Result<()> {
             socket.set_reuse_address(true)?;
             if addr.is_ipv6() {
-                // [::] next to 0.0.0.0, as nginx's ipv6only=on
+                // Allow separate IPv4 and IPv6 wildcard listeners on the same port.
                 socket.set_only_v6(true)?;
             }
             socket.set_nonblocking(true)?;

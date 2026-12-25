@@ -255,8 +255,7 @@ impl Upstream {
     }
 }
 
-/// A backend's absolute redirect names plain http, since it only sees this
-/// server; behind TLS it is turned into https, as nginx's proxy_redirect.
+/// Restore HTTPS in absolute redirects from the plain HTTP backend.
 fn rewrite_location(headers: &mut HeaderMap, ctx: &Ctx) {
     if ctx.scheme != "https" {
         return;

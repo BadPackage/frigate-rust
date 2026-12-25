@@ -1,7 +1,7 @@
 //! PaddleOCR DBNet detection post-processing, perspective warp, grayscale
 //! enhancement (bilateral + sharpen + CLAHE), and CTC greedy decoding.
 //!
-//! Images are BGR, which is what the models were always given.
+//! The models expect BGR input.
 
 use std::path::Path;
 

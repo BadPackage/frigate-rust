@@ -737,7 +737,7 @@ async fn delete_camera(
         .read()
         .unwrap()
         .clear_camera(&camera_name);
-    // workers stop using the camera before its files go
+    // Stop camera workers before removing their files.
     state.swap_frigate_config(updated);
 
     let cleanup_state = state.clone();

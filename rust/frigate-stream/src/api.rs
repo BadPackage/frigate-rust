@@ -1,12 +1,4 @@
-//! The go2rtc compatible HTTP API that Frigate and nginx use.
-//!
-//! - `GET /api/streams` lists streams; with `src` it connects that one and
-//!   describes its media.
-//! - `PUT /api/streams?name=..&src=..` adds or changes a stream, and
-//!   `DELETE /api/streams?src=..` removes it.
-//! - `GET /api/ws?src=..` is the live view WebSocket: MSE or WebRTC.
-//! - `POST /api/webrtc?src=..` answers a WebRTC offer (WHEP style).
-//! - `GET /api/stream.mp4?src=..` streams fragmented MP4.
+//! go2rtc-compatible HTTP API for stream management and live playback.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

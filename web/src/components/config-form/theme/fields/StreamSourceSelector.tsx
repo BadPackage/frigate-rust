@@ -29,7 +29,6 @@ type RestreamComboboxProps = {
   onSelect: (streamName: string) => void;
 };
 
-// Searchable dropdown of existing restreams
 function RestreamCombobox({
   id,
   value,

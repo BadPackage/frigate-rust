@@ -357,7 +357,6 @@ async fn the_model_looks_things_up_with_its_tools() {
         "thumbnail"
     );
 
-    // a model that only reads text is sent no image
     provider(false);
     requests.lock().unwrap().clear();
     let (_, reply) = post("/chat/completion", ask);

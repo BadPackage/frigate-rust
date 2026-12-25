@@ -329,7 +329,7 @@ async fn get_events(
     Json(query_events(&db, &q, &cams, None)).into_response()
 }
 
-/// Events of `cams` that match, of the given `ids` only if there are any.
+/// `None` skips the ID filter. `Some(&[])` matches no events.
 pub(super) fn query_events(
     db: &CoreDb,
     q: &EventsQuery,
@@ -760,8 +760,7 @@ fn default_search_limit() -> i64 {
     50
 }
 
-/// Puts thumbnail and description distances, which differ in scale, on a
-/// common one using all the distances seen so far.
+/// Running statistics normalize thumbnail and description distances to a common scale.
 struct DistanceStats {
     count: f64,
     mean: f64,

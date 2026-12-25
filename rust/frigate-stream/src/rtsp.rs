@@ -575,8 +575,7 @@ async fn recv_frame(play: &mut Option<Play>) -> Result<Option<Arc<Frame>>, Strin
 
 impl Play {
     fn packetize(&mut self, frame: &Frame) -> Result<Vec<u8>, String> {
-        // the SDP the player got describes these codecs, so it has to connect
-        // again when the source comes back with others
+        // A codec change invalidates the SDP negotiated with this player.
         if self.writers.keys().any(|&kind| {
             frame.tracks.get(kind).map(|t| t.codec) != self.tracks.get(kind).map(|t| t.codec)
         }) {
@@ -608,7 +607,7 @@ impl Play {
                 self.need_key = false;
                 self.first_shown = pts;
             }
-            // shown before the key frame playback starts at, so it can't be decoded
+            // Frames presented before the initial keyframe may depend on missing frames.
             if pts < self.first_shown {
                 return Ok(Vec::new());
             }
@@ -1328,7 +1327,6 @@ mod tests {
         };
 
         assert_eq!(sent(12_000, 0, true), Some(0));
-        // it belongs before the key frame, so it can't be decoded
         assert_eq!(sent(12_001, -3001, false), None);
         assert_eq!(sent(18_000, 0, false), Some(6000));
         assert_eq!(sent(18_001, -3001, false), Some(3000));

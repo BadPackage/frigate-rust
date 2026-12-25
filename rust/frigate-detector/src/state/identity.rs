@@ -12,8 +12,7 @@ use crate::track::BoxI;
 
 pub type PathPoint = ([f64; 2], f64);
 
-/// A carried name is applied as the sub label from here up, below it is only
-/// a candidate.
+/// Minimum confidence for a remembered name to become the sublabel.
 const MIN_CARRY: f64 = 0.6;
 const MIN_CANDIDATE: f64 = 0.2;
 /// Only a new track can take over a name, not someone who was already there.
@@ -45,7 +44,6 @@ pub struct Candidate {
     pub likelihood: f64,
 }
 
-/// What the faces read so far say about a person.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FaceReading {
     pub name: Option<String>,
@@ -329,8 +327,8 @@ impl IdentityMemory {
     }
 }
 
-/// Nobody is in two places: a remembered name yields to the person who has it
-/// from their face, or who had it first.
+/// A face match takes precedence over a remembered name. Otherwise the
+/// earlier track keeps the name.
 fn drop_duplicates(
     objects: &mut BTreeMap<String, TrackedObjectState>,
     now: f64,

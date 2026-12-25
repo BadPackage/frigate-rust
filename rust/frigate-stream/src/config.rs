@@ -12,9 +12,7 @@ use crate::transcribe::TranscriptionConfig;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// go2rtc compatible HTTP API, proxied by the HTTP server. Only
-    /// Frigate and the HTTP server talk to it, so it listens on loopback by
-    /// default.
+    /// The HTTP front door proxies this API, so it defaults to loopback.
     #[serde(default = "default_api_listen")]
     pub api_listen: String,
     #[serde(default)]

@@ -1,8 +1,6 @@
-//! The auth check every protected request makes against Frigate's `/auth`
-//! endpoint (frigate/api/auth.py), as nginx's auth_request did.
-//!
-//! `/auth` trusts X-Server-Port, X-Stream-Proxy and X-Forwarded-Proto
-//! because only this server sets them; client values never get through.
+//! Check protected requests against the control plane's `/auth` endpoint.
+//! The front door replaces client values for `X-Server-Port`, `X-Stream-Proxy`
+//! and `X-Forwarded-Proto` before forwarding them.
 
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, StatusCode};

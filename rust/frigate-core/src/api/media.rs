@@ -1265,7 +1265,7 @@ fn annotated_frame(camera: &str, q: &LatestFrameQuery) -> Option<DynamicImage> {
     current_frame(camera, options)
 }
 
-/// What the camera sees now, or nothing if its frames are old.
+/// Return the latest frame only if it is still fresh.
 pub(crate) fn current_frame(
     camera: &str,
     options: serde_json::Map<String, Value>,

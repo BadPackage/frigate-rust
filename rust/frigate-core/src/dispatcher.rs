@@ -101,7 +101,6 @@ const BIRDSEYE_MODES: [&str; 5] = [
     "detections",
 ];
 
-/// The MQTT form of a camera's Birdseye modes.
 pub fn birdseye_modes_payload(modes: &[String]) -> String {
     let active: Vec<String> = BIRDSEYE_MODES
         .iter()

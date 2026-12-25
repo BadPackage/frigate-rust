@@ -373,7 +373,6 @@ pub fn reap_stale_exports(cfg: &CoreConfig, db: &CoreDb) {
     }
 }
 
-/// Whether `path` is a file only an export uses.
 pub(crate) fn is_owned_export_file(cfg: &CoreConfig, path: &Path) -> bool {
     [cfg.export_dir.clone(), cfg.clips_dir.join("export")]
         .iter()

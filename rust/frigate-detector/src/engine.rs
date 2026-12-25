@@ -442,8 +442,7 @@ fn configure(
     Ok(builder)
 }
 
-/// Loading a model frees over a gigabyte that glibc would otherwise keep in its
-/// per-thread arenas.
+/// Return memory retained in glibc arenas after model loading.
 fn release_freed_memory() {
     #[cfg(target_env = "gnu")]
     // SAFETY: only touches the allocator's free lists, under its own locks

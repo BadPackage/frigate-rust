@@ -1,5 +1,4 @@
-//! Masking secrets shown by the API and putting the saved ones back when a
-//! masked value is sent to it again.
+//! Mask credentials in API responses and restore saved secrets on updates.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -50,8 +49,7 @@ pub fn mask_credentials(text: &str) -> String {
         .into_owned()
 }
 
-/// The `@` that ends the user info. After `user:` the password may itself hold
-/// `/`, `#` or `@`, so it runs to the last one.
+/// After `user:`, passwords may contain `/`, `#` or `@`, so use the last `@`.
 fn user_info_end(url: &str) -> Option<usize> {
     let special = url.find(['/', '?', '#', ':', '[', ']']);
     if let Some(i) = special

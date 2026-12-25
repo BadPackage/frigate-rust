@@ -1,5 +1,3 @@
-//! Prompts and response formats of the GenAI features.
-
 use serde_json::{Value, json};
 
 /// Guidance per response field. Every scene and summary guidance states its

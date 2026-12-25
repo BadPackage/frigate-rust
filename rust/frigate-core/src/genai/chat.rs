@@ -1,4 +1,4 @@
-//! What the chat model is told: the tools it can call and the system prompt.
+//! Tool definitions and system prompt for the chat model.
 
 use frigate_config::types::FrigateConfig;
 use serde_json::{Value, json};

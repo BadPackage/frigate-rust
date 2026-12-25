@@ -1,6 +1,5 @@
-//! Frigate's stream server: one connection per camera stream, fanned out to
-//! detection, recording, audio detection and live viewers, in place of
-//! go2rtc, the per-camera ffmpeg processes and the audio detection process.
+//! Share one connection per camera stream across detection, recording,
+//! audio processing and live viewers.
 
 pub mod api;
 pub mod audio;

@@ -142,7 +142,7 @@ async fn chat_completion(
     let want_stream = body.stream;
     let decisions = body.tool_decisions;
     let mut messages = body.messages;
-    // the client sends it back on later turns, so the prompt stays the same
+    // Reuse the system prompt the client returns on subsequent turns.
     if messages.first().is_none_or(|m| m["role"] != "system") {
         messages.insert(0, json!({ "role": "system", "content": system }));
     }

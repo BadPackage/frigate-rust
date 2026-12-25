@@ -1,6 +1,5 @@
-//! Moves PTZ cameras after the objects `frigate-detector` follows. The detector
-//! decides on the moves; this sends them, reports when the camera moves through
-//! shared memory, and returns the camera to its preset.
+//! Execute PTZ moves requested by the detector, report motion through shared
+//! memory, and return the camera to its preset after tracking.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};

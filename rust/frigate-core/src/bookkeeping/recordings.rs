@@ -158,8 +158,8 @@ pub struct RecordingRowInput {
     pub audio_duration: Option<f64>,
 }
 
-/// Insert a batch of recording rows, falling back to one at a time. Returns the
-/// rows to try again: those that failed for another reason than being stored.
+/// Retry failed batches one row at a time. Return only rows that still fail
+/// with an error other than a constraint violation.
 pub fn insert_many_recordings(db: &CoreDb, rows: Vec<RecordingRowInput>) -> Vec<RecordingRowInput> {
     if rows.is_empty() {
         return rows;

@@ -150,8 +150,7 @@ impl LprEngine {
         ))
     }
 
-    /// Reads the text on a plate, leaving out any whose average confidence is
-    /// below `options.threshold`, and returns it with that confidence.
+    /// Return the plate text and mean confidence if it meets `options.threshold`.
     pub fn recognize_plate_crop(
         &self,
         plate: &Image,

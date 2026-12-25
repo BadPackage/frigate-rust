@@ -94,7 +94,6 @@ pub fn webp(image: &DynamicImage, quality: u8) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `image` as JPEG, which it may be already.
 pub fn to_jpeg(image: Vec<u8>) -> Option<Vec<u8>> {
     if image.starts_with(&[0xff, 0xd8]) {
         return Some(image);

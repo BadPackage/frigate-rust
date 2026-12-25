@@ -1,4 +1,4 @@
-//! Runs the tools the chat model calls. Everything here blocks.
+//! Blocking tools for the chat model.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -21,7 +21,6 @@ use super::{export, media};
 
 const LIVE_HEIGHT: u32 = 480;
 const MAX_RECAP: usize = 100;
-/// The most matches one similarity search returns.
 const MAX_MATCHES: usize = 100;
 
 pub struct ToolOutput {

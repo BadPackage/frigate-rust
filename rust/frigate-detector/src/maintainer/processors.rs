@@ -366,7 +366,6 @@ impl FaceProcessor {
         ipc.publish_event_metadata("face", json!([object_id, reading]));
     }
 
-    /// The API's answer to a recognized upload.
     fn named_match(&self, found: FaceMatchResult) -> Result<(String, f64), Value> {
         let failed = |message: &str| json!({"success": false, "message": message});
         match (found.status.as_str(), found.face_name, found.score) {
@@ -661,14 +660,12 @@ impl CameraState {
             || self.pending.is_some() && elapsed > 0.5
     }
 
-    /// Whether the image can teach the model something: the state is new or
-    /// changing, or the score isn't perfect.
     fn worth_saving(&self, label: &str, score: f64) -> bool {
         score < 1.0 || self.pending.is_some() || self.current.as_deref() != Some(label)
     }
 
-    /// Takes a state on after 3 results in a row, returning the one before and
-    /// when the new one was first seen.
+    /// Confirm a state after three consecutive matches. Return the previous state
+    /// and the timestamp of the first match.
     fn verify(&mut self, label: &str, timestamp: f64) -> Option<(Option<String>, f64)> {
         if self.current.as_deref() == Some(label) {
             self.pending = None;

@@ -387,8 +387,7 @@ impl ApiState {
             .map(|_| ())
     }
 
-    /// Switch to a profile, or to none. Live toggles belong to the settings
-    /// below them, so they are dropped.
+    /// Switch profiles or restore the base config. Either change clears live toggles.
     pub fn activate_profile(&self, name: Option<&str>) -> Result<Option<String>, String> {
         let base = self.base_config();
         let mut effective = base.clone();

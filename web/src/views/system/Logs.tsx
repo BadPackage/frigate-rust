@@ -342,7 +342,6 @@ function LogViewer({
       }[] = [];
 
       if (fragment.querySelectorAll(".grid").length > 0) {
-        // Multiple grid elements
         copyData = Array.from(fragment.querySelectorAll(".grid")).map(
           extractLogData,
         );

@@ -10,7 +10,6 @@ type PersonTrackingOverlayProps = {
   camera: string;
 };
 
-/** Who is in the picture, how likely that is and where they have been. */
 export default function PersonTrackingOverlay({
   camera,
 }: PersonTrackingOverlayProps) {

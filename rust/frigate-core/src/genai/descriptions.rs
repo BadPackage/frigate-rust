@@ -816,7 +816,7 @@ fn recording_frames(
     camera: &CameraConfig,
     review: &Review,
 ) -> Vec<(f64, Vec<u8>)> {
-    // one review at a time, as every frame starts an FFmpeg
+    // Process one review at a time because each frame starts an FFmpeg process.
     static TURN: Mutex<()> = Mutex::new(());
 
     let duration = review.end - review.start;
@@ -852,7 +852,7 @@ fn preview_frames(
     review: &Review,
 ) -> Vec<(f64, Vec<u8>)> {
     let all = crate::api::preview::camera_preview_frames(&api.cfg().cache_dir, &review.camera);
-    // with the frames just before and after, as they are only made on motion
+    // Include adjacent frames because previews are only captured on motion.
     let from = all
         .partition_point(|(time, _)| *time < review.start)
         .saturating_sub(1);

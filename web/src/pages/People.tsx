@@ -348,7 +348,7 @@ function VisitPlayer({ camera, visit, showPath }: VisitPlayerProps) {
   );
 }
 
-// polls on its own, so that the map is not drawn again every time
+// Poll separately so updates do not redraw the map.
 function PeopleNow({ camera }: { camera: string }) {
   const { t } = useTranslation(["views/people"]);
   const { data: live, error: liveError } = useCameraPeople(camera, true, 2000);

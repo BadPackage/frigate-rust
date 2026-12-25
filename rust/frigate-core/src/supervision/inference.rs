@@ -447,7 +447,6 @@ impl InferenceSupervisor {
         self.track_camera(cam_name, cmd);
     }
 
-    /// Sends the enrichment settings that changed.
     pub fn sync_enrichments(&self, full_cfg: &FrigateConfig, core_cfg: &CoreConfig) {
         let new = build_embeddings_config(full_cfg, core_cfg, &self.runners);
         let Ok(mut server_config) = self.server_config.lock() else {

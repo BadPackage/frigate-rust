@@ -259,7 +259,7 @@ impl CoreIpcServer {
                     let raw = frames.pop().unwrap_or_default();
                     let raw = String::from_utf8(raw).unwrap_or_default();
                     if let (Some(request), Some(api)) = (GenAiRequest::parse(&raw), &api) {
-                        // a provider can take a minute, and others need this thread
+                        // Keep the IPC thread available while the provider responds.
                         let (genai, replies) = (api.genai.clone(), replies.clone());
                         waiting += 1;
                         thread::spawn(move || {

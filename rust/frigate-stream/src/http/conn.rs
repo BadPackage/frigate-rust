@@ -1,4 +1,4 @@
-//! Connection limits, as nginx's worker_connections and keepalive_timeout.
+//! Limit concurrent connections and idle keep-alive time.
 
 use std::io;
 use std::pin::Pin;

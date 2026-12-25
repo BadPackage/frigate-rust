@@ -538,8 +538,8 @@ pub struct UserSession {
 }
 
 /// Authentication state shared across all HTTP handlers.
-/// Failed logins grouped into bursts, one notice per burst. The username comes
-/// from the request, so the bursts of unknown users are limited.
+/// Send one notice per burst of failed logins. Bound the number of unknown
+/// usernames because clients control that key.
 #[derive(Default)]
 struct FailedLogins {
     /// Start and last attempt of each user's open burst.

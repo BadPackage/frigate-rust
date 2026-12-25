@@ -61,7 +61,6 @@ pub enum EmbedInput {
     Jpeg(Vec<u8>),
 }
 
-/// Semantic search stores vectors of this length.
 const EMBEDDING_LENGTH: usize = 768;
 
 fn embedding(vector: &Value) -> Option<Vec<f32>> {

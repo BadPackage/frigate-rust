@@ -220,7 +220,6 @@ pub fn arbitrary_exec_allowed() -> bool {
     raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
 }
 
-/// Sources that run a command from the config.
 pub fn is_exec_source(source: &str) -> bool {
     let source = source.trim_start().to_ascii_lowercase();
     ["exec:", "echo:", "expr:"]

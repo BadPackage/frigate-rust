@@ -1,7 +1,6 @@
 import { memo, useEffect, useRef } from "react";
 import { HEAT_COLUMNS, HEAT_ROWS } from "@/utils/peopleUtil";
 
-// quiet blue over green and yellow to red
 const RAMP = [
   [37, 99, 235],
   [34, 197, 94],

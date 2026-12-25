@@ -1,5 +1,4 @@
-//! Converts between the f32 values the pipelines work with and whatever number
-//! format a model declares for its inputs and outputs.
+//! Convert between pipeline `f32` values and model input and output types.
 
 use half::slice::HalfFloatSliceExt;
 use half::{bf16, f16};

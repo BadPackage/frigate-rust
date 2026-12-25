@@ -20,7 +20,6 @@ export function useAllowedCameras() {
   // those effects run, set state and render again without end
   return useMemo(() => {
     if (seesAll) {
-      // all cameras, excluding replay cameras
       return config?.cameras
         ? Object.keys(config.cameras).filter((name) => !isReplayCamera(name))
         : [];

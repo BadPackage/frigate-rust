@@ -65,18 +65,14 @@ const REPLAY_INTERVAL_MAX: Duration = Duration::from_secs(8);
 
 const CODEC_MISMATCH: &str = "codecs not matched";
 
-/// Places video frames on the timeline the browser plays to.
-///
-/// A frame that arrived from the camera `age` seconds ago is moved forward by
-/// all but [`BEHIND_LIVE`] of that age, so a burst of old frames is decoded
-/// at once and shown at the live edge instead of setting the browser's
-/// playout that far behind. The shift shrinks to nothing as frames come on
-/// time, which keep their own timestamps, and the result always moves
-/// forward. A B-frame on time steps back to where it is shown.
+/// Advance stale frames toward the live edge so a backlog does not add
+/// lasting playout delay. Keep timestamps increasing during catch-up.
+/// On-time B-frames can retain their earlier presentation times once they
+/// clear the last adjusted timestamp.
 #[derive(Default)]
 struct LiveClock {
     last: Option<i64>,
-    /// The last time that wasn't the frame's own.
+    /// Most recent adjusted timestamp, used as a lower bound for B-frames.
     moved: Option<i64>,
 }
 
@@ -732,7 +728,7 @@ impl Peer {
                 self.need_key = false;
                 self.first_shown = shown;
             }
-            // shown before the key frame playback starts at, so it can't be decoded
+            // Frames presented before the initial keyframe may depend on missing frames.
             if shown < self.first_shown {
                 return Ok(());
             }
@@ -899,9 +895,7 @@ fn stun_username(data: &[u8]) -> Option<String> {
     None
 }
 
-/// The host name a request reached Frigate at, without its port: an outer
-/// proxy's X-Forwarded-Host (nginx passes the browser's Host there when no
-/// proxy set one), else Host.
+/// Use the first forwarded host or fall back to `Host`, stripping the port.
 pub fn viewer_host(headers: &axum::http::HeaderMap) -> Option<String> {
     let value = headers
         .get("x-forwarded-host")

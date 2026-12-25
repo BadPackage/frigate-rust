@@ -117,7 +117,6 @@ impl StreamSupervisor {
         self.send_command(json!({"command": "remove_stream", "name": name}));
     }
 
-    /// Add, change and remove the configured restreams.
     pub fn sync_streams(&self, cfg: &FrigateConfig) {
         let streams = build_configured_streams(cfg);
         for name in self.startup_names("streams") {

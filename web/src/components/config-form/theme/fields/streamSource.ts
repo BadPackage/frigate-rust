@@ -6,7 +6,6 @@ export type StreamSourceMode = "restream" | "manual";
 export const RESTREAM_PREFIX = "rtsp://127.0.0.1:8554/";
 export const RESTREAM_PRESET = "preset-rtsp-restream";
 
-/** Build the restream input path for a given restream name. */
 export function buildRestreamPath(streamName: string): string {
   return `${RESTREAM_PREFIX}${streamName}`;
 }

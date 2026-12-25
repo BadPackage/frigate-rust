@@ -16,7 +16,6 @@ use crate::ownership::chown_to_runtime;
 use super::coverage::{Coverage, Span, plan_clip};
 use super::preview::camera_preview_frames;
 
-/// Longest range fetched as one playlist.
 const MAX_PLAYLIST_SECONDS: f64 = 7200.0;
 /// Shared by staged files, so joining them never rescales timestamps.
 const TRACK_TIMESCALE: &str = "90000";

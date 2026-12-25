@@ -94,16 +94,9 @@ fn included_ffmpeg_versions() -> Vec<String> {
     }
 }
 
-/// Resolve an ffmpeg version alias or custom install path to an executable path.
-///
-/// Mirrors `frigate/util/config.py:resolve_ffmpeg_path`:
-/// - `"default"` / empty / unknown alias -> `/usr/lib/ffmpeg/<DEFAULT_FFMPEG_VERSION>/bin/<binary>`
-/// - Included version alias (e.g. `"9.1"`) -> `/usr/lib/ffmpeg/<version>/bin/<binary>`
-/// - Valid absolute path -> `<path>/bin/<binary>` (unless granular root & writable by runtime user)
-///
-/// If the resolved bundled `/usr/lib/ffmpeg/...` binary does not exist on disk
-/// (for example in local development or unit tests outside the container image),
-/// falls back to the bare `binary` name so `PATH` lookup still works.
+/// Resolve a bundled FFmpeg version or a custom installation directory.
+/// Empty or unknown aliases select the default version. If the bundled
+/// binary is missing, let the caller find it on `PATH`.
 pub fn resolve_ffmpeg_path(path: &str, binary: &str) -> String {
     resolve_ffmpeg_path_for_service(path, binary, "frigate")
 }

@@ -1,6 +1,5 @@
-//! Reads the plate of a finished event again, from its recording: the record
-//! stream usually has far more pixels than the frames plates are read from
-//! while the event is live.
+//! Retry plate recognition after an event ends. Recordings usually have
+//! higher resolution than live detection frames.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

@@ -24,20 +24,14 @@ const USE_NATIVE_HLS = false;
 const HLS_MIME_TYPE = "application/vnd.apple.mpegurl" as const;
 const DEFAULT_MAX_BUFFER_LENGTH_S = 10;
 const DEFAULT_MAX_BUFFER_SIZE_B = 20 * 1000 * 1000;
-// Media buffered ahead of and behind the playhead, in bytes, while playing
-// faster than 1x. Together they stay well under the browser's SourceBuffer
-// quota (about 150 MB for video in Chrome); past it every append fails and
-// hls.js flushes and refetches, stalling at the rates the buffer is for.
+// Keep both buffers below the SourceBuffer quota during fast playback.
+// Exceeding it can make hls.js repeatedly flush and refetch segments.
 const SCALED_FORWARD_BUFFER_B = 60 * 1000 * 1000;
 const SCALED_BACK_BUFFER_B = 30 * 1000 * 1000;
 
-// Played fast, a high resolution stream can need more frames decoded per
-// second than the browser manages: playback then stalls with plenty
-// buffered and no loading indicator. A stall like that switches to
-// keyframes-only segments (the VOD server's keyframes=1) until the rate
-// drops below the one it happened at. From KEY_FRAMES_ANY_STALL_RATE up
-// any stall during playback does, since keyframes also cut the bytes a
-// connection has to carry at that rate several times over.
+// A stall with buffered video suggests the decoder cannot keep up. Switch
+// to keyframes until playback slows down. At higher rates, any stall can
+// trigger the switch because keyframes also reduce bandwidth.
 const DECODE_BOUND_AHEAD_S = 2;
 const KEY_FRAMES_ANY_STALL_RATE = 4;
 // a seek decodes from the keyframe before its target, so the stall right

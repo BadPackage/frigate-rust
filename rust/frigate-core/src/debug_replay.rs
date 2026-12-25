@@ -1,4 +1,4 @@
-//! Plays a recording as a temporary camera, to see what detection makes of it.
+//! Replay a recording through the detection pipeline as a temporary camera.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -57,7 +57,6 @@ impl DebugReplay {
         self.session().is_some_and(|session| session.id == id)
     }
 
-    /// Put the camera of a running session into a new configuration.
     pub fn add_camera(&self, config: &mut FrigateConfig) {
         if let Some(Session {
             camera,

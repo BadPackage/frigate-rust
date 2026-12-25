@@ -1,5 +1,5 @@
-//! Notes on what the tracker saw between the frames of a review item, so the
-//! model is told of changes it could miss.
+//! Describe tracking changes between sampled frames so the model can account
+//! for motion it cannot see.
 
 use serde_json::Value;
 
